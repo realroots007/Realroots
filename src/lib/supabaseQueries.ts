@@ -39,11 +39,7 @@ export function isOrderableBatchStatus(
 ): boolean {
   if (!hasApprovedGuide || stockQty <= 0) return false;
   const norm = String(status ?? '').trim().toLowerCase();
-  return (
-    norm !== 'sold_out' &&
-    norm !== 'closed' &&
-    norm !== 'needs_attention'
-  );
+  return norm === 'active' || norm === 'published';
 }
 
 export function selectLatestPublishedGuide(

@@ -32,6 +32,27 @@ interface PlacedOrderResult {
   total: number;
 }
 
+function addOneDay(dateValue: string | null | undefined): string | null {
+  if (!dateValue) return null;
+  const value = dateValue.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(value + 'T00:00:00Z');
+  if (Number.isNaN(date.getTime())) return null;
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function getEarliestBatchDeliveryDate(batches: BatchWithDetails[]): string {
+  const candidates = [getTomorrowDateString()];
+  for (const batch of batches) {
+    const dayAfterHarvest = addOneDay(batch.harvest_date);
+    const availableFrom = batch.available_from?.slice(0, 10) ?? null;
+    if (dayAfterHarvest) candidates.push(dayAfterHarvest);
+    if (availableFrom && /^\d{4}-\d{2}-\d{2}$/.test(availableFrom)) candidates.push(availableFrom);
+  }
+  return candidates.sort().at(-1) ?? getTomorrowDateString();
+}
+
 export function CheckoutPage() {
   return (
     <RoleGate allowed={['shopper']}>
@@ -57,8 +78,8 @@ function CheckoutFlow() {
   const [deliveryArea, setDeliveryArea] = useState('South Delhi');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
-  const minDate = getTomorrowDateString();
-  const [deliveryDate, setDeliveryDate] = useState(minDate);
+  const minDate = useMemo(() => getEarliestBatchDeliveryDate(batches), [batches]);
+  const [deliveryDate, setDeliveryDate] = useState(getTomorrowDateString());
   const [slot, setSlot] = useState<DeliverySlot>('8 AM-12 PM');
 
   // Step 2: guide acknowledgement timestamp
@@ -122,6 +143,10 @@ function CheckoutFlow() {
   useEffect(() => {
     loadBatches();
   }, [loadBatches]);
+
+  useEffect(() => {
+    setDeliveryDate((current) => (current < minDate ? minDate : current));
+  }, [minDate]);
 
   useEffect(() => {
     if (step === 2 && !guideShownAt && batches.length > 0) {

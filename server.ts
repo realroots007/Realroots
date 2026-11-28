@@ -133,6 +133,7 @@ async function startServer() {
         phoneNumber?: unknown;
         orderId?: unknown;
         productName?: unknown;
+        batchId?: unknown;
         userMessage?: unknown;
         message?: unknown;
         timestamp?: unknown;
@@ -159,6 +160,8 @@ async function startServer() {
         phoneNumber: cleanOptionalString(body.phoneNumber),
         orderId: cleanOptionalString(body.orderId),
         productName: cleanOptionalString(body.productName),
+        batchId: cleanOptionalString(body.batchId),
+        batch_id: cleanOptionalString(body.batchId),
         userMessage,
         timestamp,
       };

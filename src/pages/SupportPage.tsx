@@ -142,7 +142,7 @@ function SupportAssistantView() {
           .order('created_at', { ascending: false }),
         sb.from('products').select('*').eq('active', true).order('name'),
         fetchBatchesWithRelations(sb, {
-          statuses: ['active', 'sold_out'],
+          statuses: ['active', 'sold_out', 'published'],
           orderBy: 'harvest_date',
           include: ['product', 'farm', 'photos', 'guides'],
         }),
@@ -335,6 +335,7 @@ function SupportAssistantView() {
           phoneNumber,
           orderId: selectedOrderId || '',
           productName: selectedProductName || selectedBatch?.product?.name || '',
+          batchId: selectedBatchId || '',
           userMessage: trimmed,
           timestamp: nowIso,
         }),
@@ -683,7 +684,7 @@ function SupportAssistantView() {
               <option value="">None (optional)</option>
               {filteredBatches.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.product?.name} · {b.batch_code}
+                  {b.product?.name} · {b.batch_code} · {b.id}
                 </option>
               ))}
             </select>
