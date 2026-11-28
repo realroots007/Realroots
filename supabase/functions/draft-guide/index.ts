@@ -440,6 +440,28 @@ Deno.serve(async (req) => {
       verifiedGuide = newCandidates[0];
     }
 
+    // The batch's linked product is authoritative; never trust a product name returned by n8n.
+    const canonicalProductName = String(batchProduct?.name ?? '').trim();
+    if (!canonicalProductName) {
+      return jsonResponse(
+        { ok: false, code: 'product_lookup_failed', message: 'Could not resolve the product linked to this batch.' },
+        500
+      );
+    }
+
+    const { error: productSyncErr } = await serviceClient
+      .from('expectation_guides')
+      .update({ product_name: canonicalProductName })
+      .eq('id', verifiedGuide.id)
+      .eq('batch_id', batchId);
+
+    if (productSyncErr) {
+      return jsonResponse(
+        { ok: false, code: 'guide_product_sync_failed', message: 'The guide was generated but its product link could not be verified. Please retry.' },
+        500
+      );
+    }
+
     return jsonResponse({
       ok: true,
       guide_id: verifiedGuide.id,
