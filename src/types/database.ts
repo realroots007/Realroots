@@ -9,7 +9,7 @@ export type ProduceCategory =
 
 export type ProduceUnit = 'kg' | 'bunch';
 
-export type BatchStatus = 'draft' | 'active' | 'sold_out' | 'closed' | 'needs_attention';
+export type BatchStatus = 'draft' | 'active' | 'published' | 'sold_out' | 'closed' | 'needs_attention';
 export type GuideStatus = 'draft' | 'pending_review' | 'approved' | 'published' | 'superseded';
 export type OrderStatus =
   | 'placed'
