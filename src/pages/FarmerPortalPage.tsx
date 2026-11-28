@@ -575,10 +575,15 @@ function NewBatchWizard({
 
         batchId = `batch_${randomHex8()}`;
 
+        if (!selectedProduct?.id || selectedProduct.id !== productId || !selectedProduct.name?.trim()) {
+          throw new Error('Please select a valid produce item before saving this batch.');
+        }
+
         const { error: insErr } = await sb.from('batches').insert({
           id: batchId,
           farm_id: farmId,
-          product_id: productId,
+          product_id: selectedProduct.id,
+          product_name: selectedProduct.name.trim(),
           batch_code: resolvedCode,
           harvest_date: harvestDate,
           available_from: availableFrom || harvestDate,
