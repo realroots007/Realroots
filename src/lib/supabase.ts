@@ -96,9 +96,12 @@ export async function callEdgeFunction<T = unknown>(
       body: body ? JSON.stringify(body) : undefined,
     });
 
-    const json = (await res.json().catch(() => null)) as T | { error?: string; message?: string } | null;
+    const json = (await res.json().catch(() => null)) as T | { ok?: boolean; code?: string; error?: string; message?: string } | null;
     if (!res.ok) {
-      if (res.status === 404 || res.status === 502 || res.status === 503) {
+      const isStructuredEdgeResponse = Boolean(
+        json && typeof json === 'object' && ('ok' in json || 'message' in json)
+      );
+      if (res.status === 404 || ((res.status === 502 || res.status === 503) && !isStructuredEdgeResponse)) {
         return { data: null, error: 'edge_function_unavailable', unreachable: true };
       }
       const errMsg =
@@ -106,7 +109,7 @@ export async function callEdgeFunction<T = unknown>(
           ? String(json.message)
           : json && typeof json === 'object' && 'error' in json && json.error
           ? String(json.error)
-          : 'Request failed';
+          : `Request failed (status ${res.status})`;
       return { data: json as T | null, error: errMsg };
     }
 

@@ -3,10 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Camera,
-  Check,
   CheckCircle2,
   ClipboardList,
-  Copy,
   Edit3,
   LayoutDashboard,
   PlusCircle,
@@ -14,12 +12,7 @@ import {
   Sprout,
   Truck,
 } from 'lucide-react';
-import {
-  buildDemoSetupSql,
-  getFarmOwnerInfo,
-  getSharedDemoPassword,
-  getSupabaseDashboardSqlUrl,
-} from '../config';
+import { getFarmOwnerInfo } from '../config';
 import { useAuth } from '../context/AuthContext';
 import { PREVIEW_PRODUCTS } from '../data/previewFixtures';
 import {
@@ -31,7 +24,7 @@ import {
   isMissingRelationOrFunctionError,
   ORDER_STATUS_MEANING,
 } from '../lib/formatters';
-import { CreateDraftGuideRpcArgs, runDraftGuideWithFallback } from '../lib/aiFallback';
+import { runDraftGuideWithFallback } from '../lib/aiFallback';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   fetchBatchesWithRelations,
@@ -61,27 +54,6 @@ function randomHex8(): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-async function copyTextWithFallback(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      return ok;
-    } catch {
-      return false;
-    }
-  }
 }
 
 // Client-side sharpness check using 2D canvas Laplacian variance
@@ -541,8 +513,6 @@ function NewBatchWizard({
   const [statusText, setStatusText] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [createdBatchId, setCreatedBatchId] = useState<string | null>(null);
-  const [pendingRpcArgs, setPendingRpcArgs] = useState<CreateDraftGuideRpcArgs | null>(null);
-  const [copiedRpcSql, setCopiedRpcSql] = useState(false);
 
   const selectedProduct = products.find((p) => p.id === productId) ?? products[0];
 
@@ -564,9 +534,8 @@ function NewBatchWizard({
     const sb = getSupabaseClient();
     if (!sb) return;
     setError(null);
-    setPendingRpcArgs(null);
     setSubmitting(true);
-    setStatusText('Saving batch details...');
+    setStatusText(createdBatchId ? 'Retrying Expectation Guide workflow...' : 'Saving batch details...');
 
     try {
       let batchId = createdBatchId;
@@ -636,17 +605,16 @@ function NewBatchWizard({
         setCreatedBatchId(batchId);
       }
 
-      setStatusText('Drafting your guide...');
+      setStatusText('Generating Expectation Guide via n8n workflow...');
       const draftRes = await runDraftGuideWithFallback(sb, {
         batch_id: batchId,
-        localFiles: photos,
       });
 
       if (!draftRes.ok) {
-        if (draftRes.code === 'missing_rpc' && draftRes.pendingRpcArgs) {
-          setPendingRpcArgs(draftRes.pendingRpcArgs);
-        }
-        setError(draftRes.message || 'Could not draft guide.');
+        setError(
+          draftRes.message ||
+            'Could not generate the Expectation Guide right now. Your batch is saved—please try again.'
+        );
         setSubmitting(false);
         setStatusText(null);
         return;
@@ -660,23 +628,6 @@ function NewBatchWizard({
     }
   };
 
-  const handleSavePendingDraft = async () => {
-    if (!pendingRpcArgs) return;
-    const sb = getSupabaseClient();
-    if (!sb) return;
-    setError(null);
-    setSubmitting(true);
-    const { error: rpcErr } = await sb.rpc('create_draft_guide', pendingRpcArgs);
-    setSubmitting(false);
-    if (rpcErr) {
-      setError(rpcErr.message || 'Please run the SQL script in Supabase SQL Editor first.');
-      return;
-    }
-    const completedBatchId = pendingRpcArgs.p_batch_id;
-    setPendingRpcArgs(null);
-    await onComplete(completedBatchId);
-  };
-
   return (
     <div className="max-w-xl mx-auto rounded-2xl bg-[#f7e7d0] border border-[#a89074]/40 p-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -687,53 +638,6 @@ function NewBatchWizard({
       </div>
 
       {Boolean(error) && <ErrorBanner error={error} />}
-
-      {pendingRpcArgs && (() => {
-        const setupSql = buildDemoSetupSql(getSharedDemoPassword(), false);
-        const sqlEditorUrl = getSupabaseDashboardSqlUrl();
-        return (
-          <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074] p-4 space-y-2.5 text-xs text-[#3d1a06]">
-            <p className="font-semibold text-[#1e341d]">
-              One-time SQL helper needed in Supabase
-            </p>
-            <p>
-              Copy and paste this once in <strong>Supabase Dashboard &rarr; SQL Editor</strong>, click <strong>Run</strong>, then come back and click <strong>Save drafted guide</strong>:
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextWithFallback(setupSql);
-                  setCopiedRpcSql(ok);
-                  if (ok) setTimeout(() => setCopiedRpcSql(false), 2000);
-                }}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#f7e7d0] border border-[#a89074] text-[#1e341d] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedRpcSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedRpcSql ? 'Copied SQL' : 'Copy Setup SQL'}</span>
-              </button>
-              {sqlEditorUrl && (
-                <a
-                  href={sqlEditorUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#f7e7d0] border border-[#a89074] text-[#1e341d] font-medium inline-flex items-center gap-1.5"
-                >
-                  Open Supabase SQL Editor
-                </a>
-              )}
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleSavePendingDraft}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#1e341d] text-[#f7e7d0] font-semibold cursor-pointer"
-              >
-                Save drafted guide
-              </button>
-            </div>
-          </div>
-        );
-      })()}
 
       {step === 1 && (
         <div className="space-y-4">
@@ -988,7 +892,11 @@ function NewBatchWizard({
               onClick={handleSubmit}
               className="flex-1 min-h-[48px] rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold disabled:opacity-60 cursor-pointer"
             >
-              {submitting ? 'Drafting...' : 'Save & draft guide'}
+              {submitting
+                ? 'Drafting...'
+                : createdBatchId
+                ? 'Retry draft guide'
+                : 'Save & draft guide'}
             </button>
           </div>
         </div>
@@ -1036,8 +944,6 @@ function ReviewGuidePanel({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
-  const [pendingRpcArgs, setPendingRpcArgs] = useState<CreateDraftGuideRpcArgs | null>(null);
-  const [copiedRpcSql, setCopiedRpcSql] = useState(false);
 
   useEffect(() => {
     if (!currentGuide) return;
@@ -1136,41 +1042,18 @@ function ReviewGuidePanel({
     setBusy(true);
     setErr(null);
     setMsg(null);
-    setPendingRpcArgs(null);
     const res = await runDraftGuideWithFallback(sb, {
       batch_id: batch.id,
       redraft_reason: redraftReason.trim() || 'Farmer requested a new draft.',
     });
     setBusy(false);
     if (!res.ok) {
-      if (res.code === 'missing_rpc' && res.pendingRpcArgs) {
-        setPendingRpcArgs(res.pendingRpcArgs);
-      }
-      setErr(res.message || 'Could not create a new draft.');
+      setErr(res.message || 'Could not create a new draft right now. Please try again.');
       return;
     }
     setRedraftOpen(false);
     setRedraftReason('');
-    setMsg('New draft created.');
-    await onUpdated();
-  };
-
-  const handleSavePendingReviewDraft = async () => {
-    if (!pendingRpcArgs) return;
-    const sb = getSupabaseClient();
-    if (!sb) return;
-    setBusy(true);
-    setErr(null);
-    const { error: rpcErr } = await sb.rpc('create_draft_guide', pendingRpcArgs);
-    setBusy(false);
-    if (rpcErr) {
-      setErr(rpcErr.message || 'Please run the SQL script in Supabase SQL Editor first.');
-      return;
-    }
-    setPendingRpcArgs(null);
-    setRedraftOpen(false);
-    setRedraftReason('');
-    setMsg('New draft saved.');
+    setMsg('New draft requested.');
     await onUpdated();
   };
 
@@ -1194,63 +1077,14 @@ function ReviewGuidePanel({
         </select>
       </div>
 
-      {/* Peach AI disclaimer banner */}
+      {/* Peach disclaimer banner */}
       <div className="rounded-2xl bg-[#f6dcc8] border border-[#a8431f]/40 p-4 text-sm text-[#3d1a06] space-y-1">
         <p className="font-medium">
-          AI wrote this draft from your photos and details. Check every line before you approve. Shoppers only see approved guides.
+          Expectation Guide drafts are generated from your photos and details. Check every line before you approve. Shoppers only see approved guides.
         </p>
-        {currentGuide?.generated_by_model === 'mock' && (
-          <p className="font-semibold text-[#a8431f]">Demo draft (no AI key configured)</p>
-        )}
       </div>
 
       {Boolean(err) && <ErrorBanner error={err} />}
-      {pendingRpcArgs && (() => {
-        const setupSql = buildDemoSetupSql(getSharedDemoPassword(), false);
-        const sqlEditorUrl = getSupabaseDashboardSqlUrl();
-        return (
-          <div className="rounded-2xl bg-[#fcf6ec] border border-[#a89074] p-4 space-y-2.5 text-xs text-[#3d1a06]">
-            <p className="font-semibold text-[#1e341d]">
-              One-time SQL helper needed in Supabase
-            </p>
-            <p>
-              Copy and paste this once in <strong>Supabase Dashboard &rarr; SQL Editor</strong>, click <strong>Run</strong>, then come back and click <strong>Save drafted guide</strong>:
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await copyTextWithFallback(setupSql);
-                  setCopiedRpcSql(ok);
-                  if (ok) setTimeout(() => setCopiedRpcSql(false), 2000);
-                }}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#f7e7d0] border border-[#a89074] text-[#1e341d] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedRpcSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedRpcSql ? 'Copied SQL' : 'Copy Setup SQL'}</span>
-              </button>
-              {sqlEditorUrl && (
-                <a
-                  href={sqlEditorUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#f7e7d0] border border-[#a89074] text-[#1e341d] font-medium inline-flex items-center gap-1.5"
-                >
-                  Open Supabase SQL Editor
-                </a>
-              )}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleSavePendingReviewDraft}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#1e341d] text-[#f7e7d0] font-semibold cursor-pointer"
-              >
-                Save drafted guide
-              </button>
-            </div>
-          </div>
-        );
-      })()}
       {msg && (
         <div role="status" className="rounded-2xl bg-[#e3ecd9] border border-[#a89074]/40 p-4 text-sm font-semibold text-[#1e341d] flex items-center gap-2">
           <CheckCircle2 className="w-5 h-5" />
@@ -1271,21 +1105,17 @@ function ReviewGuidePanel({
               if (!sb) return;
               setBusy(true);
               setErr(null);
-              setPendingRpcArgs(null);
               const res = await runDraftGuideWithFallback(sb, { batch_id: batch.id });
               setBusy(false);
               if (!res.ok) {
-                if (res.code === 'missing_rpc' && res.pendingRpcArgs) {
-                  setPendingRpcArgs(res.pendingRpcArgs);
-                }
-                setErr(res.message || 'Could not draft guide.');
+                setErr(res.message || 'Could not draft guide right now. Please try again.');
               } else {
                 await onUpdated();
               }
             }}
-            className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold cursor-pointer"
+            className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold disabled:opacity-60 cursor-pointer"
           >
-            Draft guide now
+            {busy ? 'Drafting via n8n...' : 'Draft guide now'}
           </button>
         </div>
       ) : (
