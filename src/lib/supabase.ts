@@ -39,28 +39,73 @@ export function resetSupabaseClient(): void {
   signedUrlCache.clear();
 }
 
-export async function getSignedStorageUrl(
+export function normalizeStoragePath(
   bucket: 'batch-photos' | 'delivery-photos',
   storagePath: string | null | undefined
-): Promise<string | null> {
-  if (!storagePath) return null;
+): string {
+  if (!storagePath) return '';
   const trimmed = storagePath.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  let normalized = trimmed.replace(/^\/+/, '');
+  const bucketPrefix = `${bucket}/`;
+  if (normalized.startsWith(bucketPrefix)) {
+    normalized = normalized.slice(bucketPrefix.length).replace(/^\/+/, '');
+  }
+  return normalized;
+}
+
+export function getCachedSignedStorageUrl(
+  bucket: 'batch-photos' | 'delivery-photos',
+  storagePath: string | null | undefined
+): string | null {
+  const normalized = normalizeStoragePath(bucket, storagePath);
+  if (!normalized) return null;
+  if (/^https?:\/\//i.test(normalized)) return normalized;
+
+  const cacheKey = `${bucket}/${normalized}`;
+  const cached = signedUrlCache.get(cacheKey);
+  if (cached && cached.url && cached.expiresAt > Date.now() + 60_000) {
+    return cached.url;
+  }
+  return null;
+}
+
+export function invalidateSignedStorageUrl(
+  bucket: 'batch-photos' | 'delivery-photos',
+  storagePath: string | null | undefined
+): void {
+  const normalized = normalizeStoragePath(bucket, storagePath);
+  if (!normalized || /^https?:\/\//i.test(normalized)) return;
+  signedUrlCache.delete(`${bucket}/${normalized}`);
+}
+
+export async function getSignedStorageUrl(
+  bucket: 'batch-photos' | 'delivery-photos',
+  storagePath: string | null | undefined,
+  options?: { forceRefresh?: boolean }
+): Promise<string | null> {
+  const normalized = normalizeStoragePath(bucket, storagePath);
+  if (!normalized) return null;
+  if (/^https?:\/\//i.test(normalized)) return normalized;
 
   const sb = getSupabaseClient();
   if (!sb) return null;
 
-  const cacheKey = `${bucket}/${trimmed}`;
-  const cached = signedUrlCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 60_000) {
-    return cached.url;
+  const cacheKey = `${bucket}/${normalized}`;
+  if (options?.forceRefresh) {
+    signedUrlCache.delete(cacheKey);
+  } else {
+    const cached = signedUrlCache.get(cacheKey);
+    if (cached && cached.url && cached.expiresAt > Date.now() + 60_000) {
+      return cached.url;
+    }
   }
 
   try {
-    const { data, error } = await sb.storage.from(bucket).createSignedUrl(storagePath, 3600);
+    const { data, error } = await sb.storage.from(bucket).createSignedUrl(normalized, 3600);
     if (error || !data?.signedUrl) {
-      signedUrlCache.set(cacheKey, { url: null, expiresAt: Date.now() + 5 * 60_000 });
+      signedUrlCache.delete(cacheKey);
       return null;
     }
     signedUrlCache.set(cacheKey, {
@@ -69,6 +114,7 @@ export async function getSignedStorageUrl(
     });
     return data.signedUrl;
   } catch {
+    signedUrlCache.delete(cacheKey);
     return null;
   }
 }

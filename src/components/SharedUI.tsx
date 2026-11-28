@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  CameraOff,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -34,7 +35,12 @@ import {
   isSupabaseSetupNeededError,
   ORDER_STATUS_MEANING,
 } from '../lib/formatters';
-import { getSignedStorageUrl } from '../lib/supabase';
+import {
+  getCachedSignedStorageUrl,
+  getSignedStorageUrl,
+  invalidateSignedStorageUrl,
+} from '../lib/supabase';
+import { getValidBatchPhotos } from '../lib/supabaseQueries';
 import { resolveGuideContent } from '../lib/guideContent';
 import { getOrganicProduceImage, getStoreLookProduceImage } from '../lib/produceImages';
 import {
@@ -260,11 +266,45 @@ export function PlaceholderImage({
   );
 }
 
+function BatchPhotoFallback({
+  message = 'Batch photo unavailable',
+  canRetry = false,
+  onRetry,
+  className = '',
+}: {
+  message?: string;
+  canRetry?: boolean;
+  onRetry?: () => void;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`relative rounded-xl border border-[#a89074]/40 bg-[#f7e7d0] flex flex-col items-center justify-center gap-1.5 p-3 text-center text-[#3d1a06]/80 ${className}`}
+    >
+      <CameraOff className="w-5 h-5 text-[#a89074]" aria-hidden="true" />
+      <span className="text-xs font-medium leading-tight">{message}</span>
+      {canRetry && onRetry && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onRetry();
+          }}
+          className="mt-0.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#fcf6ec] border border-[#a89074]/60 text-[11px] font-semibold text-[#1e341d] hover:bg-[#e3ecd9] cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>Retry</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function BatchPhotoView({
   photo,
   produceName,
-  category,
-  className = 'h-48',
+  className = 'aspect-[4/3] w-full',
 }: {
   photo?: BatchPhoto | null;
   produceName: string;
@@ -272,28 +312,118 @@ export function BatchPhotoView({
   illustrative?: boolean;
   className?: string;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const storagePath = photo?.storage_path?.trim() || '';
+  const [url, setUrl] = useState<string | null>(() =>
+    storagePath ? getCachedSignedStorageUrl('batch-photos', storagePath) : null
+  );
+  const [resolving, setResolving] = useState<boolean>(() =>
+    Boolean(storagePath && !getCachedSignedStorageUrl('batch-photos', storagePath))
+  );
   const [failed, setFailed] = useState(false);
+  const [retried, setRetried] = useState(false);
+
+  const loadSignedUrl = useCallback(
+    async (forceRefresh = false) => {
+      if (!storagePath) {
+        setUrl(null);
+        setResolving(false);
+        setFailed(false);
+        return;
+      }
+      if (!forceRefresh) {
+        const cached = getCachedSignedStorageUrl('batch-photos', storagePath);
+        if (cached) {
+          setUrl(cached);
+          setResolving(false);
+          setFailed(false);
+          return;
+        }
+      }
+      setResolving(true);
+      setFailed(false);
+      const signed = await getSignedStorageUrl('batch-photos', storagePath, {
+        forceRefresh,
+      });
+      setUrl(signed);
+      setResolving(false);
+      if (!signed) {
+        setFailed(true);
+      }
+    },
+    [storagePath]
+  );
 
   useEffect(() => {
     let active = true;
     setFailed(false);
+    setRetried(false);
+
+    if (!storagePath) {
+      setUrl(null);
+      setResolving(false);
+      return;
+    }
+
+    const cached = getCachedSignedStorageUrl('batch-photos', storagePath);
+    if (cached) {
+      setUrl(cached);
+      setResolving(false);
+      return;
+    }
+
     setUrl(null);
-    if (!photo?.storage_path) return;
-    getSignedStorageUrl('batch-photos', photo.storage_path).then((signed) => {
-      if (active) setUrl(signed);
+    setResolving(true);
+    getSignedStorageUrl('batch-photos', storagePath).then((signed) => {
+      if (!active) return;
+      setUrl(signed);
+      setResolving(false);
+      if (!signed) setFailed(true);
     });
+
     return () => {
       active = false;
     };
-  }, [photo?.storage_path]);
+  }, [storagePath]);
+
+  const handleImgError = async () => {
+    if (!retried && storagePath) {
+      setRetried(true);
+      invalidateSignedStorageUrl('batch-photos', storagePath);
+      await loadSignedUrl(true);
+      return;
+    }
+    setFailed(true);
+  };
+
+  if (!storagePath) {
+    return (
+      <BatchPhotoFallback
+        message="No batch photo uploaded"
+        className={className}
+      />
+    );
+  }
+
+  if (resolving && !url) {
+    return (
+      <div
+        aria-label={`Loading ${produceName} batch photograph`}
+        className={`relative rounded-xl border border-[#a89074]/40 overflow-hidden bg-[#f7e7d0] animate-pulse flex items-center justify-center ${className}`}
+      >
+        <span className="text-[11px] font-medium text-[#3d1a06]/60">Loading photo...</span>
+      </div>
+    );
+  }
 
   if (!url || failed) {
     return (
-      <PlaceholderImage
-        produceName={produceName}
-        category={category}
-        subtitle={photo?.caption ?? `Organic ${produceName}`}
+      <BatchPhotoFallback
+        message="Batch photo unavailable"
+        canRetry={Boolean(storagePath)}
+        onRetry={() => {
+          setRetried(false);
+          void loadSignedUrl(true);
+        }}
         className={className}
       />
     );
@@ -303,10 +433,13 @@ export function BatchPhotoView({
     <div className={`relative rounded-xl border border-[#a89074]/40 overflow-hidden bg-[#f7e7d0] ${className}`}>
       <img
         src={url}
-        alt={photo?.caption || `${produceName} batch photo`}
+        alt={photo?.caption || `${produceName} farmer-uploaded batch photo`}
+        loading="lazy"
         referrerPolicy="no-referrer"
         className="w-full h-full object-cover"
-        onError={() => setFailed(true)}
+        onError={() => {
+          void handleImgError();
+        }}
       />
     </div>
   );
@@ -315,48 +448,100 @@ export function BatchPhotoView({
 export function BatchPhotoGallery({
   photos,
   produceName,
-  category,
-  illustrative = false,
 }: {
   photos?: BatchPhoto[] | null;
   produceName: string;
   category?: ProduceCategory | string;
   illustrative?: boolean;
 }) {
-  const sortedPhotos = [...(photos ?? [])].sort(
-    (a, b) => Number(b.is_primary) - Number(a.is_primary)
-  );
-  const [signedUrls, setSignedUrls] = useState<Record<string, string | null>>({});
+  const sortedPhotos = useMemo(() => getValidBatchPhotos(photos), [photos]);
+  const [signedUrls, setSignedUrls] = useState<Record<string, string | null>>(() => {
+    const initial: Record<string, string | null> = {};
+    for (const p of getValidBatchPhotos(photos)) {
+      const cached = getCachedSignedStorageUrl('batch-photos', p.storage_path);
+      if (cached) initial[p.id] = cached;
+    }
+    return initial;
+  });
+  const [resolving, setResolving] = useState<boolean>(false);
   const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
+  const [retriedIds, setRetriedIds] = useState<Record<string, boolean>>({});
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
-    const list = photos ?? [];
-    if (list.length === 0) {
+    if (sortedPhotos.length === 0) {
       setSignedUrls({});
+      setResolving(false);
       return;
     }
 
+    setFailedIds({});
+    setRetriedIds({});
+    const warm: Record<string, string | null> = {};
+    let needsFetch = false;
+    for (const p of sortedPhotos) {
+      const cached = getCachedSignedStorageUrl('batch-photos', p.storage_path);
+      warm[p.id] = cached;
+      if (!cached) needsFetch = true;
+    }
+    setSignedUrls(warm);
+
+    if (!needsFetch) {
+      setResolving(false);
+      return;
+    }
+
+    setResolving(true);
     Promise.all(
-      list.map(async (p) => {
-        if (!p.storage_path) return [p.id, null] as const;
+      sortedPhotos.map(async (p) => {
+        const cached = warm[p.id];
+        if (cached) return [p.id, cached] as const;
         const signed = await getSignedStorageUrl('batch-photos', p.storage_path);
         return [p.id, signed] as const;
       })
     ).then((entries) => {
       if (!active) return;
       const next: Record<string, string | null> = {};
+      const nextFailed: Record<string, boolean> = {};
       for (const [id, url] of entries) {
         next[id] = url;
+        if (!url) nextFailed[id] = true;
       }
       setSignedUrls(next);
+      setFailedIds(nextFailed);
+      setResolving(false);
     });
 
     return () => {
       active = false;
     };
-  }, [photos]);
+  }, [sortedPhotos]);
+
+  const retryPhoto = useCallback(async (photo: BatchPhoto) => {
+    setFailedIds((prev) => ({ ...prev, [photo.id]: false }));
+    invalidateSignedStorageUrl('batch-photos', photo.storage_path);
+    const refreshed = await getSignedStorageUrl('batch-photos', photo.storage_path, {
+      forceRefresh: true,
+    });
+    if (refreshed) {
+      setSignedUrls((prev) => ({ ...prev, [photo.id]: refreshed }));
+    } else {
+      setFailedIds((prev) => ({ ...prev, [photo.id]: true }));
+    }
+  }, []);
+
+  const handleImageError = useCallback(
+    async (photo: BatchPhoto) => {
+      if (!retriedIds[photo.id]) {
+        setRetriedIds((prev) => ({ ...prev, [photo.id]: true }));
+        await retryPhoto(photo);
+        return;
+      }
+      setFailedIds((prev) => ({ ...prev, [photo.id]: true }));
+    },
+    [retriedIds, retryPhoto]
+  );
 
   useEffect(() => {
     if (previewIdx === null) return;
@@ -392,6 +577,7 @@ export function BatchPhotoGallery({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {sortedPhotos.map((p, idx) => {
           const url = !failedIds[p.id] ? signedUrls[p.id] ?? null : null;
+          const isFailed = Boolean(failedIds[p.id]);
           const label = p.caption || `${produceName} photo ${idx + 1}`;
           return (
             <button
@@ -405,16 +591,24 @@ export function BatchPhotoGallery({
                 <img
                   src={url}
                   alt={label}
+                  loading="lazy"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                  onError={() => setFailedIds((prev) => ({ ...prev, [p.id]: true }))}
+                  onError={() => {
+                    void handleImageError(p);
+                  }}
                 />
+              ) : resolving && !isFailed ? (
+                <div className="w-full h-full animate-pulse flex items-center justify-center text-xs text-[#3d1a06]/65">
+                  Loading photo...
+                </div>
               ) : (
-                <PlaceholderImage
-                  produceName={produceName}
-                  category={category}
-                  illustrative={illustrative}
-                  subtitle={label}
+                <BatchPhotoFallback
+                  message="Batch photo unavailable"
+                  canRetry
+                  onRetry={() => {
+                    void retryPhoto(p);
+                  }}
                   className="w-full h-full rounded-none border-0"
                 />
               )}
@@ -462,20 +656,28 @@ export function BatchPhotoGallery({
               </button>
             </div>
 
-            <div className="relative rounded-xl bg-[#f7e7d0] border border-[#a89074]/40 overflow-hidden flex items-center justify-center max-h-[75vh]">
+            <div className="relative rounded-xl bg-[#f7e7d0] border border-[#a89074]/40 overflow-hidden flex items-center justify-center min-h-[260px] max-h-[75vh]">
               {activeUrl ? (
                 <img
                   src={activeUrl}
                   alt={activePhoto.caption || `${produceName} batch photo`}
                   referrerPolicy="no-referrer"
                   className="max-h-[75vh] w-auto max-w-full object-contain"
+                  onError={() => {
+                    void handleImageError(activePhoto);
+                  }}
                 />
+              ) : resolving && !failedIds[activePhoto.id] ? (
+                <div className="w-full aspect-[4/3] max-h-[70vh] animate-pulse flex items-center justify-center text-sm text-[#3d1a06]/70">
+                  Loading photograph...
+                </div>
               ) : (
-                <PlaceholderImage
-                  produceName={produceName}
-                  category={category}
-                  illustrative={illustrative}
-                  subtitle={activePhoto.caption ?? `Organic ${produceName}`}
+                <BatchPhotoFallback
+                  message="Batch photograph unavailable"
+                  canRetry
+                  onRetry={() => {
+                    void retryPhoto(activePhoto);
+                  }}
                   className="w-full aspect-[4/3] max-h-[70vh] rounded-none border-0"
                 />
               )}
@@ -696,12 +898,24 @@ export function ComparisonPanels({
   comparisonSummary?: string | null;
   illustrative?: boolean;
 }) {
-  const sortedPhotos = [...(photos ?? [])].sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
+  const sortedPhotos = useMemo(() => getValidBatchPhotos(photos), [photos]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const currentPhoto = sortedPhotos[selectedIdx] ?? sortedPhotos[0] ?? null;
+  const hasHttpStoreRef = Boolean(
+    standard?.reference_uri && /^https?:\/\//i.test(standard.reference_uri.trim())
+  );
 
   return (
-    <div className="space-y-3">
+    <section aria-label="Batch versus store look comparison" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-[#1e341d]">
+          THIS BATCH vs STORE LOOK
+        </h2>
+        <span className="text-xs text-[#3d1a06]/75">
+          Actual harvest photograph alongside retail reference
+        </span>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -715,19 +929,19 @@ export function ComparisonPanels({
             produceName={produceName}
             category={category}
             illustrative={illustrative}
-            className="h-56"
+            className="aspect-[4/3] w-full"
           />
           <p className="text-xs text-[#3d1a06]/80">
             Natural variation in size, shape, and light farm soil without commercial polishing.
           </p>
           {sortedPhotos.length > 1 && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {sortedPhotos.map((p, idx) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => setSelectedIdx(idx)}
-                  className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
                     idx === selectedIdx
                       ? 'bg-[#1e341d] text-[#f7e7d0] border-[#1e341d]'
                       : 'bg-[#f7e7d0] text-[#3d1a06] border-[#a89074]/50'
@@ -747,13 +961,24 @@ export function ComparisonPanels({
               Washed &amp; polished retail
             </span>
           </div>
-          <PlaceholderImage
-            produceName={produceName}
-            category={category}
-            variant="store"
-            subtitle={standard?.standard_text || 'Uniform polished retail reference'}
-            className="h-56"
-          />
+          {hasHttpStoreRef && standard?.reference_uri ? (
+            <div className="relative rounded-xl border border-[#a89074]/40 bg-[#f7e7d0] overflow-hidden aspect-[4/3] w-full">
+              <img
+                src={standard.reference_uri.trim()}
+                alt={`Store look reference for ${produceName}`}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : (
+            <PlaceholderImage
+              produceName={produceName}
+              category={category}
+              variant="store"
+              subtitle={standard?.standard_text || 'Uniform polished retail reference'}
+              className="aspect-[4/3] w-full"
+            />
+          )}
           <p className="text-xs text-[#3d1a06]/80">
             {standard?.standard_text || 'Retail reference usually shows uniform size, washed skin, and shiny finish.'}
           </p>
@@ -763,7 +988,7 @@ export function ComparisonPanels({
       <p className="text-sm sm:text-base text-[#3d1a06] bg-[#f7e7d0] border border-[#a89074]/40 rounded-xl px-4 py-3">
         {comparisonSummary || 'This batch may show more natural variation than the uniform retail reference.'}
       </p>
-    </div>
+    </section>
   );
 }
 

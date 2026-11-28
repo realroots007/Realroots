@@ -15,9 +15,11 @@ import {
   fetchBatchesWithRelations,
   isOrderableBatchStatus,
   selectLatestPublishedGuide,
+  selectPrimaryBatchPhoto,
 } from '../lib/supabaseQueries';
 import { BatchWithDetails, DeliverySlot } from '../types/database';
 import {
+  BatchPhotoView,
   ComparisonPanels,
   ConsentGate,
   ErrorBanner,
@@ -512,11 +514,26 @@ function CheckoutFlow() {
 
           <div className="space-y-2 text-sm">
             {lines.map(({ batch, quantity }) => (
-              <div key={batch.id} className="flex justify-between py-1.5 border-b border-[#a89074]/30">
-                <span>
-                  {batch.product?.name} ({batch.farm?.name}) × {quantity} {batch.product?.unit}
-                </span>
-                <span className="font-semibold tabular-nums">
+              <div key={batch.id} className="flex items-center justify-between gap-3 py-2 border-b border-[#a89074]/30">
+                <div className="flex items-center gap-3 min-w-0">
+                  <BatchPhotoView
+                    photo={selectPrimaryBatchPhoto(batch.photos)}
+                    produceName={batch.product?.name ?? 'Produce'}
+                    category={batch.product?.category}
+                    illustrative={batch.illustrative_data}
+                    className="w-16 aspect-[4/3] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#1e341d] truncate">
+                      {batch.product?.name} ({batch.farm?.name}) × {quantity} {batch.product?.unit}
+                    </div>
+                    <div className="font-mono text-[11px] text-[#3d1a06]/75">
+                      {batch.id}
+                      {batch.batch_code ? ` · ${batch.batch_code}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <span className="font-semibold tabular-nums shrink-0">
                   {formatINR(batch.price * quantity)}
                 </span>
               </div>

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
+  CheckCircle2,
   Filter,
+  Images,
   MapPin,
   Search,
   ShieldCheck,
@@ -18,6 +20,7 @@ import {
   daysSinceHarvest,
   formatDate,
   formatProduceUnit,
+  formatRelativeHarvest,
   isMissingRelationOrFunctionError,
 } from '../lib/formatters';
 import { runRecommendWithFallback } from '../lib/aiFallback';
@@ -25,12 +28,15 @@ import { resolveGuideContent } from '../lib/guideContent';
 import { getSignedStorageUrl, getSupabaseClient } from '../lib/supabase';
 import {
   fetchBatchesWithRelations,
+  getValidBatchPhotos,
   isEligibleShopBatchStatus,
   isOrderableBatchStatus,
   selectLatestPublishedGuide,
+  selectPrimaryBatchPhoto,
 } from '../lib/supabaseQueries';
 import { BatchWithDetails, Farm, ProduceCategory, Product } from '../types/database';
 import {
+  BatchPhotoGallery,
   BatchPhotoView,
   ErrorBanner,
   PageSkeleton,
@@ -75,6 +81,7 @@ export function ShopPage() {
   const [inStockOnly, setInStockOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'freshest' | 'price_asc'>('freshest');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [galleryBatch, setGalleryBatch] = useState<BatchWithDetails | null>(null);
 
   const urlSearchKey = searchParams.toString();
   useEffect(() => {
@@ -149,8 +156,10 @@ export function ShopPage() {
       const candidateList: BatchWithDetails[] = raw
         .map((b) => {
           const approvedGuide = selectLatestPublishedGuide(b.guides);
+          const validPhotos = getValidBatchPhotos(b.photos);
           return {
             ...b,
+            photos: validPhotos,
             product: b.product ?? productById.get(b.product_id),
             farm: b.farm ?? farmById.get(b.farm_id),
             approved_guide: approvedGuide,
@@ -159,18 +168,13 @@ export function ShopPage() {
         .filter(
           (b) =>
             isEligibleShopBatchStatus(b.status, Boolean(b.approved_guide)) &&
-            (b.photos ?? []).some(
-              (p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0
-            )
+            (b.photos?.length ?? 0) > 0
         );
 
       const approvedList = (
         await Promise.all(
           candidateList.map(async (b) => {
-            const validPhotos = (b.photos ?? [])
-              .filter((p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0)
-              .sort((a, x) => Number(x.is_primary) - Number(a.is_primary));
-            const primary = validPhotos[0];
+            const primary = selectPrimaryBatchPhoto(b.photos);
             if (!primary) return null;
             const signed = await getSignedStorageUrl('batch-photos', primary.storage_path);
             if (primary.storage_path.startsWith('sample_images/')) {
@@ -508,37 +512,48 @@ export function ShopPage() {
             <span className="text-xs text-[#3d1a06]/80">{locationText}</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {recs.map(({ batch, reason }) => (
-              <Link
-                key={batch.id}
-                to={`/batch/${batch.id}`}
-                onClick={() => {
-                  const sb = getSupabaseClient();
-                  if (sb) {
-                    sb.rpc('log_event', {
-                      p_name: 'recommendation_click',
-                      p_entity_type: 'batch',
-                      p_entity_id: batch.id,
-                      p_metadata: {},
-                    });
-                  }
-                }}
-                className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/40 p-3.5 flex flex-col justify-between gap-2 hover:border-[#1e341d]"
-              >
-                <div>
-                  <div className="font-serif-brand text-lg font-bold text-[#1e341d]">
-                    {batch.product?.name}
+            {recs.map(({ batch, reason }) => {
+              const recPrimaryPhoto = selectPrimaryBatchPhoto(batch.photos);
+              return (
+                <Link
+                  key={batch.id}
+                  to={`/batch/${batch.id}`}
+                  onClick={() => {
+                    const sb = getSupabaseClient();
+                    if (sb) {
+                      sb.rpc('log_event', {
+                        p_name: 'recommendation_click',
+                        p_entity_type: 'batch',
+                        p_entity_id: batch.id,
+                        p_metadata: {},
+                      });
+                    }
+                  }}
+                  className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/40 p-3 flex flex-col justify-between gap-2.5 hover:border-[#1e341d]"
+                >
+                  <div className="space-y-2">
+                    <BatchPhotoView
+                      photo={recPrimaryPhoto}
+                      produceName={batch.product?.name ?? 'Produce'}
+                      category={batch.product?.category}
+                      className="aspect-[4/3] w-full"
+                    />
+                    <div>
+                      <div className="font-serif-brand text-lg font-bold text-[#1e341d]">
+                        {batch.product?.name}
+                      </div>
+                      <div className="text-xs text-[#3d1a06]/80">
+                        {batch.farm?.name} · {formatProduceUnit(batch.price, batch.product?.unit)}
+                      </div>
+                      <p className="text-xs text-[#1e341d] mt-1">{reason}</p>
+                    </div>
                   </div>
-                  <div className="text-xs text-[#3d1a06]/80">
-                    {batch.farm?.name} · {formatProduceUnit(batch.price, batch.product?.unit)}
-                  </div>
-                  <p className="text-xs text-[#1e341d] mt-1.5">{reason}</p>
-                </div>
-                <span className="text-xs font-semibold text-[#1e341d] underline">
-                  See what to expect
-                </span>
-              </Link>
-            ))}
+                  <span className="text-xs font-semibold text-[#1e341d] underline">
+                    Expectation guide
+                  </span>
+                </Link>
+              );
+            })}
           </div>
         </section>
       )}
@@ -584,128 +599,139 @@ export function ShopPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
                 {filteredBatches.map((batch) => {
                   const isSoldOut = batch.status === 'sold_out' || batch.stock_qty <= 0;
-                  const validPhotos = (batch.photos ?? []).filter(
-                    (p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0
-                  );
-                  const primaryPhoto =
-                    validPhotos.find((p) => p.is_primary) ?? validPhotos[0] ?? null;
+                  const validPhotos = getValidBatchPhotos(batch.photos);
+                  const primaryPhoto = selectPrimaryBatchPhoto(validPhotos);
                   const unit = batch.product?.unit ?? 'kg';
                   const guide = batch.approved_guide;
                   const resolvedGuide = guide ? resolveGuideContent(guide) : null;
                   const shelfLife = resolvedGuide?.shelfLifeDays ?? null;
-                  const storageText = resolvedGuide?.storageInstructions || null;
+                  const shortSummary =
+                    resolvedGuide?.looksLike ||
+                    resolvedGuide?.comparisonSummary ||
+                    resolvedGuide?.whatToExpect[0] ||
+                    batch.farmer_notes ||
+                    null;
+                  const availabilityLabel = isSoldOut
+                    ? 'Sold out'
+                    : batch.stock_qty < 5
+                    ? 'Low stock'
+                    : 'In stock';
 
                   return (
                     <article
                       key={batch.id}
-                      className={`rounded-2xl border border-[#a89074]/40 p-4 flex flex-col justify-between gap-4 ${
-                        isSoldOut ? 'bg-[#f7e7d0]/55 opacity-80' : 'bg-[#f7e7d0]'
+                      className={`rounded-2xl border border-[#a89074]/40 p-4 flex flex-col justify-between gap-4 transition-colors ${
+                        isSoldOut ? 'bg-[#f7e7d0]/60 opacity-85' : 'bg-[#f7e7d0] hover:border-[#1e341d]/55'
                       }`}
                     >
                       <div className="space-y-3">
-                        <BatchPhotoView
-                          photo={primaryPhoto}
-                          produceName={batch.product?.name ?? 'Produce'}
-                          category={batch.product?.category}
-                          illustrative={batch.illustrative_data}
-                          className="aspect-[4/3] w-full"
-                        />
-
-                        <div className="space-y-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <h2 className="font-serif-brand text-xl font-bold text-[#1e341d] leading-snug">
-                                {batch.product?.name ?? 'Produce'}
-                              </h2>
-                              <div className="text-xs text-[#3d1a06]/80 mt-0.5">
-                                <span className="font-semibold text-[#1e341d]">Batch ID:</span>{' '}
-                                <span className="font-mono">{batch.id}</span>
-                                {batch.batch_code ? (
-                                  <span className="font-mono text-[#3d1a06]/70"> ({batch.batch_code})</span>
-                                ) : null}
-                              </div>
-                            </div>
-                            <StatusChip
-                              kind="guide"
-                              status={guide?.status ?? 'approved'}
+                        <div className="relative group">
+                          <Link
+                            to={`/batch/${batch.id}`}
+                            aria-label={`View ${batch.product?.name ?? 'Produce'} batch details and expectation guide`}
+                            className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1e341d]"
+                          >
+                            <BatchPhotoView
+                              photo={primaryPhoto}
+                              produceName={batch.product?.name ?? 'Produce'}
+                              category={batch.product?.category}
+                              illustrative={batch.illustrative_data}
+                              className="aspect-[4/3] w-full"
                             />
-                          </div>
+                          </Link>
 
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#3d1a06]/90">
-                            <span className="font-medium">
-                              <strong className="text-[#1e341d]">Farm:</strong>{' '}
-                              {batch.farm?.name ?? 'Local farm'}
-                              {batch.farm?.location ? ` · ${batch.farm.location}` : ''}
+                          {validPhotos.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setGalleryBatch(batch)}
+                              aria-label={`View all ${validPhotos.length} batch photographs for ${batch.product?.name ?? 'Produce'}`}
+                              className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1e341d]/85 text-[#fcf6ec] text-[11px] font-semibold shadow-sm hover:bg-[#1e341d] cursor-pointer"
+                            >
+                              <Images className="w-3.5 h-3.5" />
+                              <span className="tabular-nums">1 / {validPhotos.length} photos</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs text-[#1e341d] font-semibold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#1e341d]" />
+                              <span>Farmer Approved – What to Expect</span>
                             </span>
-                            {batch.farm && (
-                              <StatusChip kind="farm" status={batch.farm.verification_status} />
+                            {batch.product?.category && (
+                              <span className="text-[11px] font-medium text-[#3d1a06]/75">
+                                {batch.product.category}
+                              </span>
                             )}
                           </div>
 
-                          <div className="flex items-baseline justify-between gap-2 pt-0.5">
+                          <div>
+                            <Link
+                              to={`/batch/${batch.id}`}
+                              className="font-serif-brand text-xl font-bold text-[#1e341d] leading-snug hover:underline"
+                            >
+                              {batch.product?.name ?? 'Produce'}
+                            </Link>
+                            <div className="text-xs text-[#3d1a06]/85 mt-0.5">
+                              {batch.farm?.name ?? 'Local farm'}
+                              {batch.farm?.location ? ` · ${batch.farm.location}` : ''}
+                              {batch.farm?.verification_status === 'verified' ? ' · Verified farm' : ''}
+                            </div>
+                            <div className="text-[11px] text-[#3d1a06]/75 mt-0.5 font-mono">
+                              Batch {batch.id}
+                              {batch.batch_code ? ` · ${batch.batch_code}` : ''}
+                            </div>
+                          </div>
+
+                          {shortSummary && (
+                            <p className="text-xs text-[#3d1a06]/90 leading-relaxed line-clamp-2">
+                              {shortSummary}
+                            </p>
+                          )}
+
+                          <div className="flex items-baseline justify-between gap-2 pt-0.5 border-t border-[#a89074]/30">
                             <span className="text-lg font-bold text-[#1e341d] tabular-nums">
                               {formatProduceUnit(batch.price, unit)}
                             </span>
-                            {isSoldOut ? (
-                              <span className="text-sm font-semibold text-[#a8431f]">
-                                Sold out (0 {unit} available)
-                              </span>
-                            ) : (
-                              <span
-                                className={`text-sm font-semibold tabular-nums ${
-                                  batch.stock_qty < 5 ? 'text-[#a8431f]' : 'text-[#1e341d]'
-                                }`}
-                              >
-                                {batch.stock_qty} {unit} available
-                              </span>
-                            )}
+                            <span
+                              className={`text-xs font-semibold tabular-nums ${
+                                isSoldOut || batch.stock_qty < 5 ? 'text-[#a8431f]' : 'text-[#1e341d]'
+                              }`}
+                            >
+                              {availabilityLabel} · {batch.stock_qty} {unit}
+                            </span>
                           </div>
 
-                          <dl className="grid grid-cols-2 gap-2 rounded-xl bg-[#fcf6ec]/85 border border-[#a89074]/30 p-2.5 text-xs text-[#3d1a06]">
+                          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-[#fcf6ec]/90 border border-[#a89074]/30 p-2.5 text-xs text-[#3d1a06]">
                             <div>
-                              <dt className="font-semibold text-[#1e341d]">Harvest date</dt>
-                              <dd className="mt-0.5">{formatDate(batch.harvest_date)}</dd>
+                              <dt className="font-semibold text-[#1e341d]">Harvested</dt>
+                              <dd className="mt-0.5">
+                                {formatDate(batch.harvest_date)}
+                                <span className="block text-[11px] text-[#3d1a06]/70">
+                                  {formatRelativeHarvest(batch.harvest_date)}
+                                </span>
+                              </dd>
                             </div>
                             <div>
-                              <dt className="font-semibold text-[#1e341d]">Available date</dt>
+                              <dt className="font-semibold text-[#1e341d]">Available</dt>
                               <dd className="mt-0.5">
-                                {batch.available_from ? formatDate(batch.available_from) : 'Not listed'}
+                                {batch.available_from ? formatDate(batch.available_from) : 'Available now'}
+                                {shelfLife ? (
+                                  <span className="block text-[11px] text-[#3d1a06]/70 tabular-nums">
+                                    Keeps ~{shelfLife} days
+                                  </span>
+                                ) : null}
                               </dd>
                             </div>
                           </dl>
-
-                          {(shelfLife || storageText || guide?.id) && (
-                            <div className="rounded-xl bg-[#fcf6ec]/80 border border-[#a89074]/30 p-2.5 text-xs text-[#3d1a06]/90 space-y-1">
-                              {shelfLife && (
-                                <div>
-                                  <strong className="text-[#1e341d]">Shelf life:</strong> {shelfLife} days
-                                </div>
-                              )}
-                              {storageText && (
-                                <div>
-                                  <strong className="text-[#1e341d]">Storage:</strong> {storageText}
-                                </div>
-                              )}
-                              {guide?.id && (
-                                <div className="text-[11px] text-[#3d1a06]/70 font-mono">
-                                  Guide: {guide.id} (v{guide.version})
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {batch.farmer_notes && (
-                            <p className="text-sm italic text-[#3d1a06]/90 pt-0.5">
-                              &ldquo;{batch.farmer_notes}&rdquo;
-                            </p>
-                          )}
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         <Link
                           to={`/batch/${batch.id}`}
-                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#1e341d] text-[#1e341d] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#e3ecd9]"
+                          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#1e341d] text-[#1e341d] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#e3ecd9] whitespace-nowrap"
                         >
                           <BookOpen className="w-4 h-4 shrink-0" />
                           <span>Expectation guide</span>
@@ -715,7 +741,7 @@ export function ShopPage() {
                           type="button"
                           disabled={isSoldOut}
                           onClick={() => handleAddToBag(batch)}
-                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                         >
                           <ShoppingBag className="w-4 h-4 shrink-0" />
                           <span>{isSoldOut ? 'Sold out' : 'Add to bag'}</span>
@@ -907,6 +933,59 @@ export function ShopPage() {
             >
               Show {filteredBatches.length} batches
             </button>
+          </div>
+        </div>
+      )}
+      {/* Batch Photo Gallery Modal from Shop card */}
+      {galleryBatch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${galleryBatch.product?.name ?? 'Batch'} uploaded photographs`}
+          onClick={() => setGalleryBatch(null)}
+          className="fixed inset-0 z-50 bg-[#1e341d]/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl w-full max-h-[85vh] overflow-y-auto rounded-2xl bg-[#fcf6ec] border border-[#a89074] p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-serif-brand text-xl font-bold text-[#1e341d]">
+                  {galleryBatch.product?.name ?? 'Produce'} — Batch photographs
+                </h2>
+                <p className="text-xs text-[#3d1a06]/80">
+                  {galleryBatch.farm?.name ?? 'Local farm'} · Batch{' '}
+                  <span className="font-mono">{galleryBatch.id}</span>
+                  {galleryBatch.batch_code ? ` (${galleryBatch.batch_code})` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGalleryBatch(null)}
+                aria-label="Close batch photographs"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-[#f7e7d0] border border-[#a89074]/60 text-[#1e341d] inline-flex items-center justify-center cursor-pointer hover:bg-[#e3ecd9]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <BatchPhotoGallery
+              photos={galleryBatch.photos}
+              produceName={galleryBatch.product?.name ?? 'Produce'}
+              category={galleryBatch.product?.category}
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#a89074]/30">
+              <Link
+                to={`/batch/${galleryBatch.id}`}
+                onClick={() => setGalleryBatch(null)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold inline-flex items-center gap-1.5"
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>Open Expectation guide</span>
+              </Link>
+            </div>
           </div>
         </div>
       )}

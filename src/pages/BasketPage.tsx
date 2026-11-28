@@ -9,6 +9,7 @@ import {
   fetchBatchesWithRelations,
   isOrderableBatchStatus,
   selectLatestPublishedGuide,
+  selectPrimaryBatchPhoto,
 } from '../lib/supabaseQueries';
 import { BatchWithDetails } from '../types/database';
 import {
@@ -187,7 +188,7 @@ export function BasketPage() {
 
                 <div className="space-y-4">
                   {grp.lines.map(({ batch, quantity }) => {
-                    const photo = batch.photos?.find((p) => p.is_primary) ?? batch.photos?.[0];
+                    const photo = selectPrimaryBatchPhoto(batch.photos);
                     const unit = batch.product?.unit ?? 'kg';
                     const maxStock = Math.max(1, Math.floor(batch.stock_qty));
 
@@ -202,18 +203,24 @@ export function BasketPage() {
                             produceName={batch.product?.name ?? 'Produce'}
                             category={batch.product?.category}
                             illustrative={batch.illustrative_data}
-                            className="w-24 h-24 shrink-0"
+                            className="w-28 aspect-[4/3] shrink-0"
                           />
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="font-serif-brand text-lg font-bold text-[#1e341d]">
                                 {batch.product?.name}
                               </h3>
-                              <StatusChip kind="guide" status="approved" />
+                              <StatusChip kind="guide" status={batch.approved_guide?.status ?? 'approved'} />
                             </div>
-                            <div className="font-mono text-xs text-[#3d1a06]/80">{batch.batch_code}</div>
-                            <div className="text-sm text-[#3d1a06]">
-                              {formatProduceUnit(batch.price, unit)}
+                            <div className="text-xs text-[#3d1a06]/80">
+                              {batch.farm?.name ?? 'Local farm'} ·{' '}
+                              <span className="font-mono">
+                                {batch.id}
+                                {batch.batch_code ? ` (${batch.batch_code})` : ''}
+                              </span>
+                            </div>
+                            <div className="text-sm text-[#3d1a06] tabular-nums">
+                              {formatProduceUnit(batch.price, unit)} × {quantity} {unit}
                             </div>
                             <Link
                               to={`/batch/${batch.id}`}

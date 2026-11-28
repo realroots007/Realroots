@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useBasket } from '../context/BasketContext';
 import { PREVIEW_BATCHES } from '../data/previewFixtures';
 import {
+  formatDate,
   formatProduceUnit,
   formatRelativeHarvest,
   producePluralTitle,
@@ -14,12 +15,14 @@ import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   fetchBatchesWithRelations,
+  getValidBatchPhotos,
   isEligibleShopBatchStatus,
   isOrderableBatchStatus,
   selectLatestPublishedGuide,
 } from '../lib/supabaseQueries';
 import { BatchWithDetails, SupermarketStandard } from '../types/database';
 import {
+  BatchPhotoGallery,
   ComparisonPanels,
   ErrorBanner,
   GuideCard,
@@ -158,6 +161,7 @@ export function ProductPage() {
 
   const produceName = batch.product?.name ?? 'Produce';
   const unit = batch.product?.unit ?? 'kg';
+  const validPhotos = getValidBatchPhotos(batch.photos);
   const isAvailable = isOrderableBatchStatus(
     batch.status,
     batch.stock_qty,
@@ -242,6 +246,9 @@ export function ProductPage() {
             ) : null;
           })()}
           <span>{formatRelativeHarvest(batch.harvest_date)}</span>
+          {batch.available_from && (
+            <span>Available {formatDate(batch.available_from)}</span>
+          )}
           <span className="font-bold text-[#1e341d] tabular-nums">
             {formatProduceUnit(batch.price, unit)}
           </span>
@@ -260,16 +267,35 @@ export function ProductPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Comparison + Expectation Guide */}
+        {/* Left: Comparison + Batch Photo Gallery + Expectation Guide */}
         <div className="lg:col-span-8 space-y-8">
           <ComparisonPanels
             produceName={produceName}
             category={batch.product?.category}
-            photos={batch.photos}
+            photos={validPhotos}
             standard={standard}
             comparisonSummary={resolveGuideContent(batch.approved_guide).comparisonSummary}
             illustrative={batch.illustrative_data}
           />
+
+          {validPhotos.length > 0 && (
+            <section aria-label="Farmer-uploaded batch photographs" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-serif-brand text-xl font-bold text-[#1e341d]">
+                  Farmer-uploaded batch photographs ({validPhotos.length})
+                </h2>
+                <span className="text-xs text-[#3d1a06]/80">
+                  Click any photo for a full-size preview
+                </span>
+              </div>
+              <BatchPhotoGallery
+                photos={validPhotos}
+                produceName={produceName}
+                category={batch.product?.category}
+                illustrative={batch.illustrative_data}
+              />
+            </section>
+          )}
 
           <GuideCard
             guide={batch.approved_guide}

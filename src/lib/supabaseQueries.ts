@@ -57,6 +57,25 @@ export function selectLatestPublishedGuide(
     })[0];
 }
 
+export function getValidBatchPhotos(
+  photos: BatchPhoto[] | null | undefined
+): BatchPhoto[] {
+  if (!Array.isArray(photos) || photos.length === 0) return [];
+  return [...photos]
+    .filter((p) => typeof p?.storage_path === 'string' && p.storage_path.trim().length > 0)
+    .sort((a, b) => {
+      const primaryDiff = Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary));
+      if (primaryDiff !== 0) return primaryDiff;
+      return String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''));
+    });
+}
+
+export function selectPrimaryBatchPhoto(
+  photos: BatchPhoto[] | null | undefined
+): BatchPhoto | null {
+  return getValidBatchPhotos(photos)[0] ?? null;
+}
+
 export function isSchemaRelationshipError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; message?: unknown; details?: unknown };
