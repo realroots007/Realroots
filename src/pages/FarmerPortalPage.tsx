@@ -966,8 +966,6 @@ function ReviewGuidePanel({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
-  const [pendingRpcArgs, setPendingRpcArgs] = useState<CreateDraftGuideRpcArgs | null>(null);
-  const [copiedRpcSql, setCopiedRpcSql] = useState(false);
 
   useEffect(() => {
     if (!currentGuide) return;
