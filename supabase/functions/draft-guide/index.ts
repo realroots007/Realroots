@@ -1,59 +1,38 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { callModel, ImageInput } from '../_shared/ai.ts';
 import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 
-function toBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(bin);
-}
-
-const FORBIDDEN_CERT = /\b(certified|certification)\b/gi;
-const FORBIDDEN_HEALTH = /\b(healthy|cure|immunity|nutritious|detox|medicine)\b/gi;
-const FORBIDDEN_GUARANTEE = /\b(guaranteed|always fresh)\b/gi;
-
-function checkSafetyPost(payload: {
-  what_to_expect?: string[];
-  looks_like?: string;
-  comparison_summary?: string;
-  shelf_life_days?: unknown;
-  storage_instructions?: string;
-  what_to_know?: string;
-}): string | null {
-  const combined = [
-    ...(payload.what_to_expect ?? []),
-    payload.looks_like ?? '',
-    payload.comparison_summary ?? '',
-    payload.storage_instructions ?? '',
-    payload.what_to_know ?? '',
-  ].join(' ');
-
-  if (FORBIDDEN_CERT.test(combined)) return 'Contains certification wording';
-  if (FORBIDDEN_HEALTH.test(combined)) return 'Contains health or medical wording';
-  if (FORBIDDEN_GUARANTEE.test(combined)) return 'Contains guarantee wording';
-
-  const days = Number(payload.shelf_life_days);
-  if (!Number.isInteger(days) || days < 1 || days > 30) {
-    return 'Invalid shelf_life_days';
-  }
-  return null;
-}
+/**
+ * Real Roots Expectation Guide relay.
+ * The app submits a batch_id. This function authenticates the farmer,
+ * retrieves that batch's stored photos, and forwards batch details + binary
+ * photos to the existing n8n workflow. It does not call an AI model and
+ * does not create or update expectation guide records.
+ */
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
-  const startedAt = Date.now();
-  const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-  const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+  if (req.method !== 'POST') {
+    return jsonResponse({ ok: false, code: 'method_not_allowed', message: 'Use POST.' }, 405);
+  }
 
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader) return jsonResponse({ ok: false, code: 'not_signed_in', message: 'Please sign in.' }, 401);
+  if (!authHeader) {
+    return jsonResponse({ ok: false, code: 'not_signed_in', message: 'Please sign in.' }, 401);
+  }
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  const n8nUrl = Deno.env.get('N8N_DRAFT_GUIDE_WEBHOOK_URL');
+  const n8nToken = Deno.env.get('N8N_FARMERWORKFLOW_TOKEN');
+
+  if (!supabaseUrl || !anonKey || !serviceKey || !n8nUrl || !n8nToken) {
+    console.error('draft-guide relay is missing one or more required environment secrets');
+    return jsonResponse({ ok: false, code: 'server_configuration', message: 'Guide service is not configured.' }, 500);
+  }
 
   const userClient = createClient(supabaseUrl, anonKey, {
     global: { headers: { Authorization: authHeader } },
@@ -63,13 +42,14 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}));
     const batchId = String(body.batch_id ?? '').trim();
-    const redraftReason = body.redraft_reason ? String(body.redraft_reason).trim() : null;
+    const redraftReason = body.redraft_reason ? String(body.redraft_reason).trim() : '';
+
     if (!batchId) {
       return jsonResponse({ ok: false, code: 'details_missing', message: 'Batch ID is required.' }, 400);
     }
 
-    const { data: userData } = await userClient.auth.getUser();
-    if (!userData.user) {
+    const { data: userData, error: userError } = await userClient.auth.getUser();
+    if (userError || !userData.user) {
       return jsonResponse({ ok: false, code: 'not_signed_in', message: 'Please sign in.' }, 401);
     }
 
@@ -79,249 +59,90 @@ Deno.serve(async (req) => {
       .eq('auth_user_id', userData.user.id)
       .maybeSingle();
 
-    const { data: batch } = await userClient
+    const { data: batch, error: batchError } = await userClient
       .from('batches')
-      .select(`*, product:products(*), farm:farms(*), photos:batch_photos(*)`)
+      .select('id, batch_code, farm_id, product_id, harvest_date, available_from, stock_qty, farmer_notes, price, product_name, product:products(name, unit), farm:farms(owner_profile_id), photos:batch_photos(id, storage_path, photo_quality, is_primary)')
       .eq('id', batchId)
       .maybeSingle();
 
+    if (batchError) throw batchError;
     if (!batch || !profile || batch.farm?.owner_profile_id !== profile.id) {
-      return jsonResponse({ ok: false, code: 'not_allowed', message: 'Only the farm owner can draft a guide for this batch.' }, 403);
+      return jsonResponse({ ok: false, code: 'not_allowed', message: 'Only the farm owner can request a guide for this batch.' }, 403);
     }
 
     const photos = (batch.photos ?? []) as Array<{
       id: string;
       storage_path: string;
-      photo_quality: string;
-      is_primary: boolean;
+      photo_quality: string | null;
+      is_primary: boolean | null;
     }>;
 
-    // 1. Validate batch details and photos
-    const hasBlurry = photos.some((p) => p.photo_quality === 'blurry' || p.photo_quality === 'insufficient');
-    if (hasBlurry) {
-      await serviceClient.from('batches').update({ status: 'needs_attention' }).eq('id', batchId);
-      return jsonResponse({
-        ok: false,
-        code: 'photo_blurry',
-        message: 'This photo is blurry. Please take it again in daylight.',
-      });
+    if (photos.length < 2 || photos.some((p) => !p.storage_path)) {
+      return jsonResponse({ ok: false, code: 'details_missing', message: 'At least 2 uploaded batch photos are required.' }, 400);
     }
 
-    if (!batch.harvest_date || batch.stock_qty == null || !batch.price || photos.length < 2) {
-      await serviceClient.from('batches').update({ status: 'needs_attention' }).eq('id', batchId);
-      return jsonResponse({
-        ok: false,
-        code: 'details_missing',
-        message: 'Please provide harvest date, stock, price, and at least 2 clear photos.',
-      });
+    if (photos.some((p) => p.photo_quality === 'blurry' || p.photo_quality === 'insufficient')) {
+      return jsonResponse({ ok: false, code: 'photo_blurry', message: 'A batch photo needs to be replaced with a clear photo.' }, 400);
     }
 
-    // 2. Download photos with service client and fetch supermarket standard
-    const images: ImageInput[] = [];
-    for (const p of photos.slice(0, 4)) {
-      const { data: blob } = await serviceClient.storage.from('batch-photos').download(p.storage_path);
-      if (blob) {
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        images.push({
-          base64: toBase64(buf),
-          mimeType: blob.type || 'image/jpeg',
-        });
+    // Preserve the existing n8n workflow's binary input contract: photos0, photos1, ...
+    const form = new FormData();
+    form.append('batch_id', batch.id);
+    form.append('farm_id', batch.farm_id ?? '');
+    form.append('product_id', batch.product_id ?? '');
+    form.append('batch_code', batch.batch_code ?? batch.id);
+    form.append('harvest_date', batch.harvest_date ?? '');
+    form.append('available_from_date', batch.available_from ?? '');
+    form.append('quantity', String(batch.stock_qty ?? ''));
+    form.append('unit', batch.product?.unit ?? 'kg');
+    form.append('farmer_notes', batch.farmer_notes ?? '');
+    form.append('product_name', batch.product?.name ?? batch.product_name ?? 'Produce');
+    form.append('redraft_reason', redraftReason);
+
+    for (const [index, photo] of photos.slice(0, 4).entries()) {
+      const { data: file, error: downloadError } = await serviceClient
+        .storage
+        .from('batch-photos')
+        .download(photo.storage_path);
+
+      if (downloadError || !file) {
+        console.error('Unable to retrieve stored batch photo', photo.id, downloadError);
+        return jsonResponse({ ok: false, code: 'photo_unavailable', message: 'A batch photo could not be retrieved. Please try again.' }, 502);
       }
+
+      const mimeType = file.type || 'image/jpeg';
+      const extension = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+      form.append(`photos${index}`, file, `batch-photo-${index + 1}.${extension}`);
     }
 
-    const { data: std } = await userClient
-      .from('supermarket_standards')
-      .select('standard_text')
-      .eq('product_id', batch.product_id)
-      .eq('active', true)
-      .maybeSingle();
-
-    const produceName = batch.product?.name ?? 'Produce';
-    const unit = batch.product?.unit ?? 'kg';
-    const storeLook = std?.standard_text ?? 'Uniform retail reference look.';
-
-    const systemPrompt = `You write Expectation Guides for small local organic farms on Real Roots.
-Rules:
-- Describe only what the photos and details support; never invent dates, origin, varieties or facts.
-- If something is missing write "Not listed".
-- Compare against the store-look reference and explain uniformity differences without implying a defect.
-- List normal variation only when evidenced (shape, size, colour, soil).
-- Shelf life is one typical whole number of days under the stated storage and must never read like a guarantee.
-- No organic-certification claims and no health or medical claims.
-- Use plain, short sentences for a reader with limited English.
-- First judge whether the photos are clear and actually show ${produceName}; if blurry set photo_check.ok=false and reason="blurry"; if unrelated set photo_check.ok=false and reason="irrelevant".
-
-Output JSON schema:
-{
-  "photo_check": { "ok": true, "reason": "ok" },
-  "what_to_expect": ["3 to 5 short bullets"],
-  "looks_like": "short plain description",
-  "comparison_summary": "one calm sentence comparing this batch to Store look without implying a defect",
-  "shelf_life_days": 5,
-  "storage_instructions": "short plain storage advice",
-  "what_to_know": "one short helpful note about normal variation"
-}`;
-
-    const userPrompt = `Produce: ${produceName} (sold per ${unit})
-Harvest date: ${batch.harvest_date}
-Farmer notes: ${batch.farmer_notes || 'Not listed'}
-Store-look reference: ${storeLook}
-${redraftReason ? `Farmer redraft request: ${redraftReason}` : ''}`;
-
-    const mockBuilder = () => ({
-      photo_check: { ok: true, reason: 'ok' },
-      what_to_expect: [
-        'Natural variation in size and shape is normal for this harvest.',
-        'Minor surface marks or light soil traces may be visible.',
-        batch.farmer_notes ? batch.farmer_notes : 'Freshly harvested in small batches.',
-      ],
-      looks_like: `This ${produceName.toLowerCase()} batch shows natural farm variation in shape and surface.`,
-      comparison_summary: `This batch may show more natural variation than the uniform retail reference for ${produceName}.`,
-      shelf_life_days: unit === 'bunch' ? 3 : 7,
-      storage_instructions:
-        unit === 'bunch'
-          ? 'Refrigerate and keep leaves dry in a breathable bag.'
-          : 'Refrigerate in a breathable bag or container.',
-      what_to_know: 'Estimated freshness is typical and depends on home storage.',
+    const n8nResponse = await fetch(n8nUrl, {
+      method: 'POST',
+      headers: { 'REALROOTS-EX-TOKEN': n8nToken },
+      body: form,
     });
 
-    let result = await callModel<{
-      photo_check?: { ok?: boolean; reason?: string };
-      what_to_expect?: string[];
-      looks_like?: string;
-      comparison_summary?: string;
-      shelf_life_days?: number;
-      storage_instructions?: string;
-      what_to_know?: string;
-    }>({
-      system: systemPrompt,
-      user: userPrompt,
-      images,
-      json: true,
-      mockBuilder,
-    });
+    const responseText = await n8nResponse.text();
+    let result: Record<string, unknown>;
+    try {
+      result = responseText ? JSON.parse(responseText) : {};
+    } catch {
+      result = { message: responseText };
+    }
 
-    // Check photo validation from vision model
-    if (result.data.photo_check && result.data.photo_check.ok === false) {
-      const reason = String(result.data.photo_check.reason ?? '').toLowerCase();
-      await serviceClient.from('batches').update({ status: 'needs_attention' }).eq('id', batchId);
-      if (reason.includes('blur')) {
-        return jsonResponse({
-          ok: false,
-          code: 'photo_blurry',
-          message: 'This photo is blurry. Please take it again in daylight.',
-        });
-      }
+    if (!n8nResponse.ok) {
+      console.error('n8n Expectation Guide workflow returned an error', n8nResponse.status, result);
       return jsonResponse({
         ok: false,
-        code: 'photo_irrelevant',
-        message: `These photos do not clearly show ${produceName}. Please upload clear photos of this batch.`,
-      });
+        code: 'workflow_failed',
+        message: 'The guide workflow could not complete. Please retry.',
+      }, 502);
     }
 
-    // 4. Server post-check with 1 retry if forbidden words appear
-    let safetyIssue = checkSafetyPost(result.data);
-    if (safetyIssue && !result.isMock) {
-      result = await callModel({
-        system: systemPrompt,
-        user: `${userPrompt}\n\nSTRICT CORRECTION: Remove any certification, health, medical, or guarantee words (${safetyIssue}). Return valid JSON with integer shelf_life_days between 1 and 30.`,
-        images,
-        json: true,
-        mockBuilder,
-      });
-      safetyIssue = checkSafetyPost(result.data);
-      if (safetyIssue) {
-        result = { data: mockBuilder(), model: 'mock', isMock: true };
-      }
-    }
-
-    // 5. Insert draft guide
-    const { data: existingGuides } = await serviceClient
-      .from('expectation_guides')
-      .select('id, version, status')
-      .eq('batch_id', batchId)
-      .order('version', { ascending: false });
-
-    const maxVersion = existingGuides?.[0]?.version ?? 0;
-    const prevDraft = (existingGuides ?? []).find((g) => g.status === 'draft');
-
-    if (prevDraft) {
-      await serviceClient
-        .from('expectation_guides')
-        .update({ status: 'superseded' })
-        .eq('id', prevDraft.id);
-      await serviceClient.from('guide_approvals').insert({
-        guide_id: prevDraft.id,
-        reviewer_profile_id: profile.id,
-        action: 'redraft_requested',
-        comment: redraftReason || 'Farmer requested a new draft.',
-      });
-    }
-
-    const shelfDays = Math.min(30, Math.max(1, Math.round(Number(result.data.shelf_life_days ?? 5))));
-    const storageInst = String(result.data.storage_instructions || 'Refrigerate in a breathable bag or container.');
-    const bullets = Array.isArray(result.data.what_to_expect)
-      ? result.data.what_to_expect.map(String).slice(0, 5)
-      : ['Natural size and shape variation may occur.'];
-    const looksLike = String(result.data.looks_like || 'Natural variation is visible.');
-    const compSummary = String(
-      result.data.comparison_summary ||
-        `This batch may show more natural variation than the uniform retail reference for ${produceName}.`
-    );
-    const whatToKnow = String(result.data.what_to_know || 'Typical freshness depends on storage.');
-
-    const contentJson = {
-      what_to_expect: bullets,
-      looks_like: looksLike,
-      storage: storageInst,
-      shelf_life_days: shelfDays,
-      what_to_know: whatToKnow,
-      important_note: 'Appearance and freshness guidance only; not an organic certification or health claim.',
-    };
-
-    const draftText = `${looksLike} ${bullets.join(' ')} ${storageInst} Typical shelf life: about ${shelfDays} days.`;
-
-    const { data: insertedGuide, error: insGuideErr } = await serviceClient
-      .from('expectation_guides')
-      .insert({
-        batch_id: batchId,
-        version: maxVersion + 1,
-        status: 'draft',
-        content_json: contentJson,
-        draft_text: draftText,
-        comparison_summary: compSummary,
-        shelf_life_days: shelfDays,
-        storage_instructions: storageInst,
-        generated_by_model: result.model,
-        generated_at: new Date().toISOString(),
-        redraft_reason: redraftReason,
-        previous_guide_id: prevDraft?.id ?? null,
-      })
-      .select('id')
-      .single();
-
-    if (insGuideErr) throw insGuideErr;
-
-    await serviceClient.from('ai_runs').insert({
-      workflow_name: 'expectation_guide',
-      entity_type: 'guide',
-      entity_id: insertedGuide.id,
-      model: result.model,
-      status: 'succeeded',
-      input_reference: { batch_id: batchId, redraft_reason: redraftReason },
-      output_reference: { guide_id: insertedGuide.id, version: maxVersion + 1 },
-      latency_ms: Date.now() - startedAt,
-    });
-
-    return jsonResponse({ ok: true, guide_id: insertedGuide.id });
+    // n8n is responsible for image analysis, guide generation, quality review,
+    // and writing the draft to Supabase. Return its result to the app.
+    return jsonResponse({ ...result, ok: result.ok !== false }, 200);
   } catch (err) {
-    await serviceClient.from('ai_runs').insert({
-      workflow_name: 'expectation_guide',
-      entity_type: 'batch',
-      status: 'failed',
-      error_code: String(err),
-      latency_ms: Date.now() - startedAt,
-    });
-    return jsonResponse({ ok: false, code: 'draft_failed', message: 'Could not draft guide right now.' }, 500);
+    console.error('draft-guide relay failed', err);
+    return jsonResponse({ ok: false, code: 'draft_failed', message: 'Could not start guide generation. Please try again.' }, 500);
   }
 });
