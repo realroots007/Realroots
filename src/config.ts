@@ -1,5 +1,5 @@
 export const USE_DEMO_CLOCK = true;
-export const DEMO_NOW = '2026-10-22T10:00:00+05:30';
+export const DEMO_NOW = '2026-11-28T10:00:00+05:30';
 
 export function getNow(): Date {
   return USE_DEMO_CLOCK ? new Date(DEMO_NOW) : new Date();
