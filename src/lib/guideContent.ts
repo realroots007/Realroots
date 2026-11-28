@@ -193,7 +193,8 @@ const HEADING_PATTERNS: Array<{ key: SectionKey; pattern: RegExp }> = [
   },
   {
     key: 'whatToKnow',
-    pattern: /^(?:what to know|good to know|things to know|key notes)$/i,
+    pattern:
+      /^(?:what to know(?:\s*\/\s*shopper takeaway)?|shopper takeaway|good to know|things to know|key notes)$/i,
   },
   {
     key: 'importantNote',
