@@ -70,7 +70,7 @@ export async function getSignedStorageUrl(
 }
 
 export async function callEdgeFunction<T = unknown>(
-  functionName: 'draft-guide' | 'support-chat' | 'recommend',
+  functionName: 'draft-guide' | 'farmer-decision' | 'support-chat' | 'recommend',
   body?: Record<string, unknown>
 ): Promise<{ data: T | null; error: string | null; unreachable?: boolean }> {
   const sb = getSupabaseClient();

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -24,7 +24,7 @@ import {
   isMissingRelationOrFunctionError,
   ORDER_STATUS_MEANING,
 } from '../lib/formatters';
-import { runDraftGuideWithFallback } from '../lib/aiFallback';
+import { runDraftGuideWithFallback, runFarmerDecision } from '../lib/aiFallback';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   fetchBatchesWithRelations,
@@ -147,14 +147,14 @@ function FarmerPortalInner() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
-  const loadFarmData = useCallback(async () => {
+  const loadFarmData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!farm) {
       setLoading(false);
       return;
     }
     const sb = getSupabaseClient();
     if (!sb) return;
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     setError(null);
     try {
       const [prodRes, stdRes, batchRes, orderItemsRes] = await Promise.all([
@@ -180,7 +180,9 @@ function FarmerPortalInner() {
 
       const formattedBatches = ((batchRes.data ?? []) as BatchWithDetails[]).map((b) => ({
         ...b,
-        approved_guide: b.guides?.find((g) => g.status === 'approved'),
+        approved_guide: b.guides?.find(
+          (g) => g.status === 'approved' || g.status === 'published'
+        ),
       }));
       setBatches(formattedBatches);
 
@@ -204,9 +206,11 @@ function FarmerPortalInner() {
     } catch (err) {
       setError(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, [farm]);
+
+  const refreshFarmData = useCallback(() => loadFarmData({ silent: true }), [loadFarmData]);
 
   useEffect(() => {
     loadFarmData();
@@ -287,7 +291,7 @@ function FarmerPortalInner() {
 
   const activeCount = batches.filter((b) => b.status === 'active').length;
   const waitingGuidesCount = batches.filter((b) =>
-    (b.guides ?? []).some((g) => g.status === 'draft')
+    (b.guides ?? []).some((g) => g.status === 'draft' || g.status === 'pending_review')
   ).length;
   const ordersToPackCount = orders.filter((o) => o.status === 'placed' || o.status === 'confirmed').length;
   const lowStockCount = batches.filter((b) => b.status === 'active' && b.stock_qty < 10).length;
@@ -397,7 +401,8 @@ function FarmerPortalInner() {
                   const needsAction =
                     b.status === 'needs_attention' ||
                     b.status === 'draft' ||
-                    latestGuide?.status === 'draft';
+                    latestGuide?.status === 'draft' ||
+                    latestGuide?.status === 'pending_review';
                   const shelfLife =
                     latestGuide?.shelf_life_days ?? latestGuide?.content_json?.shelf_life_days;
                   const storageText =
@@ -467,7 +472,7 @@ function FarmerPortalInner() {
           farmId={farm.id}
           products={products}
           onComplete={async (batchId) => {
-            await loadFarmData();
+            await refreshFarmData();
             setActiveTab('review', batchId);
           }}
         />
@@ -478,12 +483,12 @@ function FarmerPortalInner() {
           batches={batches}
           standards={standards}
           initialBatchId={searchParams.get('batch')}
-          onUpdated={loadFarmData}
+          onUpdated={refreshFarmData}
         />
       )}
 
       {activeTab === 'orders' && (
-        <FarmOrdersPanel orders={orders} onUpdated={loadFarmData} />
+        <FarmOrdersPanel orders={orders} onUpdated={refreshFarmData} />
       )}
     </div>
   );
@@ -637,7 +642,12 @@ function NewBatchWizard({
         <span className="text-xs font-semibold text-[#3d1a06]/80">Step {step} of 6</span>
       </div>
 
-      {Boolean(error) && <ErrorBanner error={error} />}
+      {Boolean(error) && (
+        <ErrorBanner
+          error={error}
+          onRetry={createdBatchId && !submitting ? () => void handleSubmit() : undefined}
+        />
+      )}
 
       {step === 1 && (
         <div className="space-y-4">
@@ -918,7 +928,9 @@ function ReviewGuidePanel({
 }) {
   const defaultBatch =
     batches.find((b) => b.id === initialBatchId) ??
-    batches.find((b) => (b.guides ?? []).some((g) => g.status === 'draft')) ??
+    batches.find((b) =>
+      (b.guides ?? []).some((g) => g.status === 'draft' || g.status === 'pending_review')
+    ) ??
     batches[0] ??
     null;
 
@@ -929,7 +941,10 @@ function ReviewGuidePanel({
     [batch]
   );
   const currentGuide: ExpectationGuide | null =
-    guidesSorted.find((g) => g.status === 'draft') ?? guidesSorted[0] ?? null;
+    guidesSorted.find((g) => g.status === 'draft') ??
+    guidesSorted.find((g) => g.status === 'pending_review') ??
+    guidesSorted[0] ??
+    null;
 
   const [editMode, setEditMode] = useState(false);
   const [whatToExpectText, setWhatToExpectText] = useState('');
@@ -942,8 +957,30 @@ function ReviewGuidePanel({
   const [redraftOpen, setRedraftOpen] = useState(false);
   const [redraftReason, setRedraftReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<
+    'generate' | 'approve' | 'request_changes' | 'save' | null
+  >(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
+  const [failedAction, setFailedAction] = useState<
+    'generate' | 'approve' | 'request_changes' | null
+  >(null);
+  const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
+  const actionLockRef = useRef(false);
+
+  useEffect(() => {
+    if (initialBatchId) {
+      setSelectedBatchId(initialBatchId);
+    }
+  }, [initialBatchId]);
+
+  useEffect(() => {
+    setMsg(null);
+    setErr(null);
+    setFailedAction(null);
+    setPendingIdempotencyKey(null);
+    setRedraftOpen(false);
+  }, [selectedBatchId]);
 
   useEffect(() => {
     if (!currentGuide) return;
@@ -955,8 +992,6 @@ function ReviewGuidePanel({
     setLooksLike(c.looks_like ?? currentGuide.draft_text ?? '');
     setWhatToKnow(c.what_to_know ?? '');
     setEditMode(false);
-    setMsg(null);
-    setErr(null);
   }, [currentGuide]);
 
   if (!batch) {
@@ -972,18 +1007,24 @@ function ReviewGuidePanel({
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
-  const shelfLifeNum = Number(shelfLife);
-  const canPublish =
-    currentGuide?.status === 'draft' &&
-    Number.isFinite(shelfLifeNum) &&
-    shelfLifeNum > 0 &&
-    storage.trim().length > 0;
+  const trimmedShelfLife = shelfLife.trim();
+  const shelfLifeNum = trimmedShelfLife ? Number(trimmedShelfLife) : NaN;
+  const normalizedGuideStatus = String(currentGuide?.status ?? '').trim().toLowerCase();
+  const isDraftGuide = normalizedGuideStatus === 'draft';
+  const isPendingReviewGuide = normalizedGuideStatus === 'pending_review';
+  const canRequestChanges = isDraftGuide || isPendingReviewGuide;
 
   const handleSaveEdits = async () => {
-    if (!currentGuide) return;
+    if (!currentGuide || !isDraftGuide || actionLockRef.current) return;
+    if (!trimmedShelfLife || !Number.isInteger(shelfLifeNum) || shelfLifeNum < 1 || shelfLifeNum > 30) {
+      setErr('Please enter a valid shelf life in days (between 1 and 30) before saving changes.');
+      return;
+    }
     const sb = getSupabaseClient();
     if (!sb) return;
+    actionLockRef.current = true;
     setBusy(true);
+    setBusyAction('save');
     setErr(null);
     setMsg(null);
     try {
@@ -1003,58 +1044,166 @@ function ReviewGuidePanel({
     } catch (e) {
       setErr(e);
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleApproveAndPublish = async () => {
-    if (!currentGuide || !canPublish) return;
+    if (!currentGuide || !isDraftGuide || actionLockRef.current) return;
     const sb = getSupabaseClient();
     if (!sb) return;
+
+    actionLockRef.current = true;
     setBusy(true);
+    setBusyAction('approve');
     setErr(null);
     setMsg(null);
+
+    const idemKey =
+      failedAction === 'approve' && pendingIdempotencyKey
+        ? pendingIdempotencyKey
+        : `approve_${currentGuide.id}_${randomHex8()}`;
+    setPendingIdempotencyKey(idemKey);
+    setFailedAction(null);
+
     try {
-      const { error: rpcErr } = await sb.rpc('approve_guide', {
-        p_guide_id: currentGuide.id,
-        p_what_to_expect: parsedBullets,
-        p_looks_like: looksLike.trim(),
-        p_comparison_summary: comparisonSummary.trim(),
-        p_shelf_life_days: shelfLifeNum,
-        p_storage: storage.trim(),
-        p_what_to_know: whatToKnow.trim(),
-        p_comment: 'Approved by farmer',
+      const res = await runFarmerDecision(sb, {
+        action: 'APPROVE',
+        batch_id: batch.id,
+        guide_id: currentGuide.id,
+        idempotency_key: idemKey,
       });
-      if (rpcErr) throw rpcErr;
-      setMsg('Published. Shoppers can now see this guide.');
+
+      if (!res.ok) {
+        setFailedAction('approve');
+        setErr(
+          res.message ||
+            'Could not approve and publish this guide right now. Please try again.'
+        );
+        return;
+      }
+
+      setPendingIdempotencyKey(null);
+      setRedraftOpen(false);
+      setEditMode(false);
+      setMsg(
+        res.message ||
+          `Guide ${res.guide_id ?? currentGuide.id} approved and published (${res.status ?? 'approved'}).`
+      );
       await onUpdated();
     } catch (e) {
+      setFailedAction('approve');
       setErr(e);
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateGuide = async () => {
+    if (actionLockRef.current) return;
+    const sb = getSupabaseClient();
+    if (!sb) return;
+    const storedPhotos = batch.photos ?? [];
+    if (storedPhotos.length < 2 || storedPhotos.some((p) => !p.storage_path)) {
+      setErr(
+        'Please upload and save at least 2 batch photos to Supabase Storage before generating an Expectation Guide.'
+      );
+      return;
+    }
+    actionLockRef.current = true;
+    setBusy(true);
+    setBusyAction('generate');
+    setErr(null);
+    setMsg(null);
+    setFailedAction(null);
+    try {
+      const res = await runDraftGuideWithFallback(sb, { batch_id: batch.id });
+      if (!res.ok) {
+        setFailedAction('generate');
+        setErr(
+          res.message ||
+            'Could not generate the Expectation Guide right now. Please try again.'
+        );
+        return;
+      }
+      setMsg(`Expectation Guide draft ${res.guide_id ?? ''} ready for review.`.trim());
+      await onUpdated();
+    } catch (e) {
+      setFailedAction('generate');
+      setErr(e);
+    } finally {
+      actionLockRef.current = false;
+      setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const submitChangeRequest = async () => {
+    if (!currentGuide || !canRequestChanges || actionLockRef.current) return;
+    const trimmedFeedback = redraftReason.trim();
+    if (!trimmedFeedback) {
+      setErr('Please enter the reason for requesting changes before submitting.');
+      return;
+    }
+
+    const sb = getSupabaseClient();
+    if (!sb) return;
+
+    actionLockRef.current = true;
+    setBusy(true);
+    setBusyAction('request_changes');
+    setErr(null);
+    setMsg(null);
+
+    const idemKey =
+      failedAction === 'request_changes' && pendingIdempotencyKey
+        ? pendingIdempotencyKey
+        : `changes_${currentGuide.id}_${randomHex8()}`;
+    setPendingIdempotencyKey(idemKey);
+    setFailedAction(null);
+
+    try {
+      const res = await runFarmerDecision(sb, {
+        action: 'REQUEST_CHANGES',
+        batch_id: batch.id,
+        guide_id: currentGuide.id,
+        feedback: trimmedFeedback,
+        idempotency_key: idemKey,
+      });
+
+      if (!res.ok) {
+        setFailedAction('request_changes');
+        setErr(
+          res.message ||
+            'Could not submit your change request right now. Please try again.'
+        );
+        return;
+      }
+
+      setPendingIdempotencyKey(null);
+      setRedraftOpen(false);
+      setRedraftReason('');
+      setMsg(
+        `${res.message || 'Change request sent.'}${res.status ? ` (Guide status: ${res.status})` : ''}`
+      );
+      await onUpdated();
+    } catch (e) {
+      setFailedAction('request_changes');
+      setErr(e);
+    } finally {
+      actionLockRef.current = false;
+      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleRedraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    const sb = getSupabaseClient();
-    if (!sb) return;
-    setBusy(true);
-    setErr(null);
-    setMsg(null);
-    const res = await runDraftGuideWithFallback(sb, {
-      batch_id: batch.id,
-      redraft_reason: redraftReason.trim() || 'Farmer requested a new draft.',
-    });
-    setBusy(false);
-    if (!res.ok) {
-      setErr(res.message || 'Could not create a new draft right now. Please try again.');
-      return;
-    }
-    setRedraftOpen(false);
-    setRedraftReason('');
-    setMsg('New draft requested.');
-    await onUpdated();
+    await submitChangeRequest();
   };
 
   return (
@@ -1084,7 +1233,31 @@ function ReviewGuidePanel({
         </p>
       </div>
 
-      {Boolean(err) && <ErrorBanner error={err} />}
+      {Boolean(err) && (
+        <ErrorBanner
+          error={err}
+          onRetry={
+            !busy && failedAction === 'approve'
+              ? () => void handleApproveAndPublish()
+              : !busy && failedAction === 'request_changes'
+              ? () => void submitChangeRequest()
+              : !busy && (failedAction === 'generate' || !currentGuide)
+              ? () => void handleGenerateGuide()
+              : undefined
+          }
+        />
+      )}
+      {busy && (
+        <div role="status" className="rounded-2xl bg-[#e3ecd9] border border-[#a89074]/40 p-4 text-sm font-medium text-[#1e341d]">
+          {busyAction === 'approve'
+            ? 'Submitting approval to farmer-decision workflow...'
+            : busyAction === 'request_changes'
+            ? 'Sending change request to farmer-decision workflow...'
+            : busyAction === 'save'
+            ? 'Saving draft edits...'
+            : 'Generating Expectation Guide via draft-guide workflow...'}
+        </div>
+      )}
       {msg && (
         <div role="status" className="rounded-2xl bg-[#e3ecd9] border border-[#a89074]/40 p-4 text-sm font-semibold text-[#1e341d] flex items-center gap-2">
           <CheckCircle2 className="w-5 h-5" />
@@ -1100,22 +1273,10 @@ function ReviewGuidePanel({
           <button
             type="button"
             disabled={busy}
-            onClick={async () => {
-              const sb = getSupabaseClient();
-              if (!sb) return;
-              setBusy(true);
-              setErr(null);
-              const res = await runDraftGuideWithFallback(sb, { batch_id: batch.id });
-              setBusy(false);
-              if (!res.ok) {
-                setErr(res.message || 'Could not draft guide right now. Please try again.');
-              } else {
-                await onUpdated();
-              }
-            }}
+            onClick={handleGenerateGuide}
             className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold disabled:opacity-60 cursor-pointer"
           >
-            {busy ? 'Drafting via n8n...' : 'Draft guide now'}
+            {busy ? 'Generating Expectation Guide...' : 'Draft guide now'}
           </button>
         </div>
       ) : (
@@ -1265,64 +1426,111 @@ function ReviewGuidePanel({
                   className="w-full p-3 rounded-xl bg-[#fcf6ec] border border-[#a89074] disabled:opacity-80"
                 />
               </div>
+
+              {currentGuide.draft_text && (
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/40 p-3 text-xs text-[#3d1a06]/90 space-y-1">
+                  <div className="font-semibold text-[#1e341d]">Draft text</div>
+                  <p className="leading-relaxed">{currentGuide.draft_text}</p>
+                </div>
+              )}
             </div>
 
-            {currentGuide.status === 'draft' && (
+            {canRequestChanges && (
               <div className="flex flex-wrap gap-3 pt-2">
-                {editMode && (
+                {editMode && isDraftGuide && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={handleSaveEdits}
-                    className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#1e341d] text-[#1e341d] font-semibold cursor-pointer"
+                    className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#1e341d] text-[#1e341d] font-semibold disabled:opacity-50 cursor-pointer"
                   >
-                    Save changes
+                    {busyAction === 'save' ? 'Saving...' : 'Save changes'}
+                  </button>
+                )}
+
+                {isDraftGuide && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleApproveAndPublish}
+                    className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-5 h-5" />
+                    <span>
+                      {busyAction === 'approve'
+                        ? 'Approving & publishing...'
+                        : 'Approve and publish'}
+                    </span>
                   </button>
                 )}
 
                 <button
                   type="button"
-                  disabled={busy || !canPublish}
-                  onClick={handleApproveAndPublish}
-                  className="min-h-[48px] px-5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-5 h-5" />
-                  <span>Approve and publish</span>
-                </button>
-
-                <button
-                  type="button"
                   disabled={busy}
-                  onClick={() => setRedraftOpen((v) => !v)}
-                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#a89074] text-[#3d1a06] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  onClick={() => {
+                    setErr(null);
+                    setRedraftOpen((v) => !v);
+                  }}
+                  className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#a89074] text-[#3d1a06] font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>Ask for a new draft</span>
                 </button>
+
+                {isPendingReviewGuide && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleGenerateGuide}
+                    className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#e3ecd9] border border-[#1e341d]/30 text-[#1e341d] font-semibold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Sprout className="w-4 h-4" />
+                    <span>
+                      {busyAction === 'generate'
+                        ? 'Generating new draft...'
+                        : 'Generate new draft'}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
-            {redraftOpen && (
-              <form onSubmit={handleRedraft} className="rounded-xl bg-[#fcf6ec] border border-[#a89074] p-4 space-y-3">
-                <label htmlFor="rg-redraft" className="block text-sm font-medium">
-                  Short reason for a new draft
+            {redraftOpen && canRequestChanges && (
+              <form
+                noValidate
+                onSubmit={handleRedraft}
+                className="rounded-xl bg-[#fcf6ec] border border-[#a89074] p-4 space-y-3"
+              >
+                <label htmlFor="rg-redraft" className="block text-sm font-medium text-[#1e341d]">
+                  Reason for requesting changes
                 </label>
-                <input
+                <textarea
                   id="rg-redraft"
-                  type="text"
-                  required
+                  rows={2}
                   value={redraftReason}
                   onChange={(e) => setRedraftReason(e.target.value)}
-                  placeholder="Make storage instructions clearer"
-                  className="w-full min-h-[48px] px-3 rounded-xl bg-[#f7e7d0] border border-[#a89074]"
+                  placeholder="Describe what needs to change (for example, make storage instructions clearer)."
+                  className="w-full p-3 rounded-xl bg-[#f7e7d0] border border-[#a89074] text-sm"
                 />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="min-h-[48px] px-5 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold cursor-pointer"
-                >
-                  Send redraft request
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="min-h-[48px] px-5 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {busyAction === 'request_changes'
+                      ? 'Submitting change request...'
+                      : 'Submit change request'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setRedraftOpen(false)}
+                    className="min-h-[48px] px-4 py-2 rounded-xl bg-[#f7e7d0] border border-[#a89074] text-[#3d1a06] font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </form>
             )}
           </div>

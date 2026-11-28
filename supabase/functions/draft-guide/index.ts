@@ -2,6 +2,17 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { corsHeaders, jsonResponse } from '../_shared/cors.ts';
 
 const N8N_TIMEOUT_MS = 90_000;
+const MAX_MULTIPART_PHOTOS = 4;
+const ALLOWED_SAVED_GUIDE_STATUSES = ['draft', 'pending_review'] as const;
+
+function parseJsonSafe(raw: string): unknown {
+  if (!raw.trim()) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 
 function extractGuideId(value: unknown, depth = 0): string | null {
   if (depth > 4 || value == null) return null;
@@ -26,18 +37,18 @@ function extractGuideId(value: unknown, depth = 0): string | null {
   return null;
 }
 
-function extractErrorMessage(value: unknown, depth = 0): { code?: string; message?: string } {
+function extractErrorMessage(value: unknown, depth = 0): { okFalse?: boolean; code?: string; message?: string } {
   if (depth > 4 || value == null) return {};
   if (Array.isArray(value)) {
     for (const item of value) {
       const found = extractErrorMessage(item, depth + 1);
-      if (found.message || found.code) return found;
+      if (found.okFalse || found.message || found.code) return found;
     }
     return {};
   }
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>;
-    const okVal = obj.ok;
+    const okFalse = obj.ok === false || obj.success === false;
     const msg =
       typeof obj.message === 'string' && obj.message.trim()
         ? obj.message.trim()
@@ -45,13 +56,13 @@ function extractErrorMessage(value: unknown, depth = 0): { code?: string; messag
         ? obj.error.trim()
         : undefined;
     const code = typeof obj.code === 'string' && obj.code.trim() ? obj.code.trim() : undefined;
-    if (okVal === false || msg || code) {
-      return { code, message: msg };
+    if (okFalse || msg || code) {
+      return { okFalse, code, message: msg };
     }
     for (const key of ['data', 'json', 'body', 'result', 'payload']) {
       if (key in obj) {
         const nested = extractErrorMessage(obj[key], depth + 1);
-        if (nested.message || nested.code) return nested;
+        if (nested.okFalse || nested.message || nested.code) return nested;
       }
     }
   }
@@ -63,13 +74,19 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
-  const startedAt = Date.now();
+  if (req.method !== 'POST') {
+    return jsonResponse(
+      { ok: false, code: 'method_not_allowed', message: 'Only POST requests are supported.' },
+      405
+    );
+  }
+
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader) {
+  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
     return jsonResponse({ ok: false, code: 'not_signed_in', message: 'Please sign in.' }, 401);
   }
 
@@ -78,27 +95,24 @@ Deno.serve(async (req) => {
   });
   const serviceClient = createClient(supabaseUrl, serviceKey);
 
-  let batchId = '';
-
-  const logRunSafe = async (row: Record<string, unknown>) => {
-    try {
-      await serviceClient.from('ai_runs').insert(row);
-    } catch {
-      // Never mask primary error if telemetry table logging fails
-    }
-  };
-
   try {
-    const body = await req.json().catch(() => ({}));
-    batchId = String(body.batch_id ?? '').trim();
-    const redraftReason = body.redraft_reason ? String(body.redraft_reason).trim() : null;
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const batchId = String(body.batch_id ?? '').trim();
+    const redraftReason =
+      typeof body.redraft_reason === 'string' && body.redraft_reason.trim()
+        ? body.redraft_reason.trim()
+        : '';
+
     if (!batchId) {
-      return jsonResponse({ ok: false, code: 'details_missing', message: 'Batch ID is required.' }, 400);
+      return jsonResponse(
+        { ok: false, code: 'details_missing', message: 'Batch ID is required.' },
+        400
+      );
     }
 
     // 1. Verify farmer authentication & batch ownership
-    const { data: userData } = await userClient.auth.getUser();
-    if (!userData.user) {
+    const { data: userData, error: userErr } = await userClient.auth.getUser();
+    if (userErr || !userData.user) {
       return jsonResponse({ ok: false, code: 'not_signed_in', message: 'Please sign in.' }, 401);
     }
 
@@ -108,52 +122,77 @@ Deno.serve(async (req) => {
       .eq('auth_user_id', userData.user.id)
       .maybeSingle();
 
-    const { data: batch } = await userClient
+    const { data: batch, error: batchErr } = await userClient
       .from('batches')
       .select('*, product:products(*), farm:farms(*), photos:batch_photos(*)')
       .eq('id', batchId)
       .maybeSingle();
 
-    if (!batch || !profile || batch.farm?.owner_profile_id !== profile.id) {
+    if (batchErr) {
       return jsonResponse(
-        { ok: false, code: 'not_allowed', message: 'Only the farm owner can draft a guide for this batch.' },
+        { ok: false, code: 'batch_lookup_failed', message: batchErr.message || 'Could not load batch.' },
+        500
+      );
+    }
+
+    const batchFarm = Array.isArray(batch?.farm) ? batch.farm[0] : batch?.farm;
+    const batchProduct = Array.isArray(batch?.product) ? batch.product[0] : batch?.product;
+
+    if (!batch || !profile || profile.role !== 'farmer' || batchFarm?.owner_profile_id !== profile.id) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'not_allowed',
+          message: 'Only the farm owner can draft a guide for this batch.',
+        },
         403
       );
     }
 
-    // 2. Validate required batch details and photos (non-destructive)
+    // 2. Non-destructive validation of batch details & photos (never modifies batch status)
     const photos = (batch.photos ?? []) as Array<{
       id: string;
       storage_path: string;
       photo_quality: string;
       is_primary: boolean;
+      created_at?: string;
     }>;
 
-    const hasBlurry = photos.some((p) => p.photo_quality === 'blurry' || p.photo_quality === 'insufficient');
+    const hasBlurry = photos.some(
+      (p) => p.photo_quality === 'blurry' || p.photo_quality === 'insufficient'
+    );
     if (hasBlurry) {
-      await serviceClient.from('batches').update({ status: 'needs_attention' }).eq('id', batchId);
-      return jsonResponse({
-        ok: false,
-        code: 'photo_blurry',
-        message: 'This photo is blurry. Please take it again in daylight.',
-      });
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'photo_blurry',
+          message: 'This photo is blurry. Please take it again in daylight.',
+        },
+        400
+      );
     }
 
-    if (!batch.harvest_date || batch.stock_qty == null || !batch.price || photos.length < 2) {
-      await serviceClient.from('batches').update({ status: 'needs_attention' }).eq('id', batchId);
-      return jsonResponse({
-        ok: false,
-        code: 'details_missing',
-        message: 'Please provide harvest date, stock, price, and at least 2 clear photos.',
-      });
+    const validPhotos = photos
+      .filter((p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0)
+      .sort((a, b) => {
+        if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
+        return String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''));
+      })
+      .slice(0, MAX_MULTIPART_PHOTOS);
+
+    if (!batch.harvest_date || batch.stock_qty == null || !batch.price || validPhotos.length < 2) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'details_missing',
+          message: 'Please provide harvest date, stock, price, and at least 2 clear photos.',
+        },
+        400
+      );
     }
 
-    // 3. Load server-side n8n Expectation Guide webhook config
-    const webhookUrl =
-      Deno.env.get('N8N_DRAFT_GUIDE_WEBHOOK_URL')?.trim() ||
-      Deno.env.get('N8N_GUIDE_WEBHOOK_URL')?.trim() ||
-      Deno.env.get('N8N_WEBHOOK_URL')?.trim();
-
+    // 3. Load server-side n8n webhook URL and existing auth secret
+    const webhookUrl = Deno.env.get('N8N_DRAFT_GUIDE_WEBHOOK_URL')?.trim() || '';
     if (!webhookUrl) {
       return jsonResponse(
         {
@@ -166,42 +205,80 @@ Deno.serve(async (req) => {
       );
     }
 
-    const workflowToken =
-      Deno.env.get('N8N_WORKFLOW_TOKEN')?.trim() ||
-      Deno.env.get('N8N_DRAFT_GUIDE_TOKEN')?.trim() ||
-      '';
-
-    // Read-only version context so n8n can maintain version history without duplicates
-    const { data: existingGuides } = await serviceClient
-      .from('expectation_guides')
-      .select('id, version, status')
-      .eq('batch_id', batchId)
-      .order('version', { ascending: false });
-
-    const maxVersion = existingGuides?.[0]?.version ?? 0;
-    const prevDraft = (existingGuides ?? []).find((g) => g.status === 'draft') ?? null;
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (workflowToken) {
-      headers['X-Workflow-Token'] = workflowToken;
+    const workflowToken = Deno.env.get('N8N_FARMERWORKFLOW_TOKEN')?.trim() || '';
+    if (!workflowToken) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'n8n_token_missing',
+          message:
+            'The n8n authentication token secret (N8N_FARMERWORKFLOW_TOKEN) is not configured in Supabase Edge Function Secrets.',
+        },
+        503
+      );
     }
 
-    const n8nPayload = {
-      source: 'supabase-edge-function',
-      batch_id: batchId,
-      batch_code: batch.batch_code,
-      farm_id: batch.farm_id,
-      product_id: batch.product_id,
-      farmer_profile_id: profile.id,
-      redraft_reason: redraftReason,
-      previous_draft_guide_id: prevDraft?.id ?? null,
-      existing_max_version: maxVersion,
-      next_version: maxVersion + 1,
-      requested_at: new Date().toISOString(),
-    };
+    // 4. Download photo binaries from existing `batch-photos` bucket and construct FormData
+    const formData = new FormData();
+    formData.append('batch_id', String(batch.id));
+    formData.append('farm_id', String(batch.farm_id));
+    formData.append('product_id', String(batch.product_id));
+    formData.append('batch_code', String(batch.batch_code ?? ''));
+    formData.append('harvest_date', String(batch.harvest_date ?? ''));
+    formData.append('available_from_date', String(batch.available_from ?? ''));
+    formData.append('quantity', batch.stock_qty != null ? String(batch.stock_qty) : '');
+    formData.append('unit', String(batchProduct?.unit ?? ''));
+    formData.append('farmer_notes', String(batch.farmer_notes ?? ''));
+    formData.append('product_name', String(batchProduct?.name ?? ''));
+    formData.append('redraft_reason', redraftReason);
 
+    for (let i = 0; i < validPhotos.length; i += 1) {
+      const photo = validPhotos[i];
+      const { data: blob, error: downloadErr } = await serviceClient.storage
+        .from('batch-photos')
+        .download(photo.storage_path);
+
+      if (downloadErr || !blob || blob.size === 0) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'photo_download_failed',
+            message:
+              downloadErr?.message ||
+              `Could not read uploaded photo ${i + 1} from batch-photos storage. Please check your photos and retry.`,
+          },
+          502
+        );
+      }
+
+      const rawName = photo.storage_path.split('/').pop()?.trim() || `photo_${i}.jpg`;
+      formData.append(`photos${i}`, blob, rawName);
+    }
+
+    // 5. Snapshot existing guides before invoking n8n so old drafts can never be mistaken for new ones
+    const { data: preGuides, error: preLookupErr } = await serviceClient
+      .from('expectation_guides')
+      .select('id, version, status')
+      .eq('batch_id', batchId);
+
+    if (preLookupErr) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'guide_lookup_failed',
+          message: preLookupErr.message || 'Could not inspect existing guide versions.',
+        },
+        500
+      );
+    }
+
+    const preExistingIds = new Set((preGuides ?? []).map((g) => g.id));
+    const maxVersionBefore = (preGuides ?? []).reduce(
+      (max, g) => Math.max(max, Number(g.version ?? 0)),
+      0
+    );
+
+    // 6. Invoke existing n8n Expectation Guide workflow with multipart/form-data
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), N8N_TIMEOUT_MS);
 
@@ -209,21 +286,14 @@ Deno.serve(async (req) => {
     try {
       n8nRes = await fetch(webhookUrl, {
         method: 'POST',
-        headers,
-        body: JSON.stringify(n8nPayload),
+        headers: {
+          'REALROOTS-EX-TOKEN': workflowToken,
+        },
+        body: formData,
         signal: controller.signal,
       });
     } catch (fetchErr) {
       const isTimeout = fetchErr instanceof Error && fetchErr.name === 'AbortError';
-      await logRunSafe({
-        workflow_name: 'expectation_guide',
-        entity_type: 'batch',
-        entity_id: batchId,
-        model: 'n8n',
-        status: 'failed',
-        error_code: isTimeout ? 'n8n_timeout' : 'n8n_unreachable',
-        latency_ms: Date.now() - startedAt,
-      });
       return jsonResponse(
         {
           ok: false,
@@ -239,34 +309,10 @@ Deno.serve(async (req) => {
     }
 
     const rawText = await n8nRes.text();
-    let parsedJson: unknown = null;
-    if (rawText.trim()) {
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch {
-        parsedJson = null;
-      }
-    }
+    const parsedJson = parseJsonSafe(rawText);
+    const extractedErr = extractErrorMessage(parsedJson);
 
-    const n8nFlagFalse =
-      Boolean(
-        parsedJson &&
-          typeof parsedJson === 'object' &&
-          !Array.isArray(parsedJson) &&
-          (parsedJson as { ok?: unknown }).ok === false
-      );
-
-    if (!n8nRes.ok || n8nFlagFalse) {
-      const extractedErr = extractErrorMessage(parsedJson);
-      await logRunSafe({
-        workflow_name: 'expectation_guide',
-        entity_type: 'batch',
-        entity_id: batchId,
-        model: 'n8n',
-        status: 'failed',
-        error_code: extractedErr.code || `n8n_http_${n8nRes.status}`,
-        latency_ms: Date.now() - startedAt,
-      });
+    if (!n8nRes.ok || extractedErr.okFalse) {
       return jsonResponse(
         {
           ok: false,
@@ -279,39 +325,128 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 4. Locate the draft guide saved in Supabase by n8n (read-only lookup)
-    let resolvedGuideId = extractGuideId(parsedJson);
-    if (!resolvedGuideId) {
-      const { data: latestDraft } = await serviceClient
+    // 7. Identify ONLY the newly created guide for this batch (supporting draft & pending_review)
+    const explicitGuideId = extractGuideId(parsedJson);
+    let verifiedGuide: { id: string; batch_id: string; version: number; status: string } | null = null;
+
+    if (explicitGuideId) {
+      const { data: matched, error: matchedErr } = await serviceClient
         .from('expectation_guides')
-        .select('id, version')
+        .select('id, batch_id, version, status')
+        .eq('id', explicitGuideId)
         .eq('batch_id', batchId)
-        .eq('status', 'draft')
-        .order('version', { ascending: false })
-        .limit(1)
         .maybeSingle();
 
-      if (latestDraft && (!prevDraft || latestDraft.id !== prevDraft.id || latestDraft.version > maxVersion)) {
-        resolvedGuideId = latestDraft.id;
-      } else if (latestDraft) {
-        resolvedGuideId = latestDraft.id;
+      if (matchedErr) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'guide_lookup_failed',
+            message: matchedErr.message || 'Could not verify the generated Expectation Guide.',
+          },
+          500
+        );
       }
+
+      if (!matched) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'guide_not_saved',
+            message:
+              'The workflow responded with a guide ID, but no matching guide exists in Supabase for this batch.',
+          },
+          502
+        );
+      }
+
+      const normalizedStatus = String(matched.status ?? '').trim().toLowerCase();
+      if (
+        !ALLOWED_SAVED_GUIDE_STATUSES.includes(
+          normalizedStatus as (typeof ALLOWED_SAVED_GUIDE_STATUSES)[number]
+        )
+      ) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'invalid_guide_status',
+            message: `Retrieved guide has status "${matched.status}" instead of "draft" or "pending_review".`,
+          },
+          502
+        );
+      }
+
+      if (preExistingIds.has(matched.id) && Number(matched.version ?? 0) <= maxVersionBefore) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'stale_guide_returned',
+            message:
+              'The workflow returned an older guide instead of a newly created draft. Please retry.',
+          },
+          409
+        );
+      }
+
+      verifiedGuide = matched;
+    } else {
+      const { data: postGuides, error: postLookupErr } = await serviceClient
+        .from('expectation_guides')
+        .select('id, batch_id, version, status, created_at')
+        .eq('batch_id', batchId)
+        .in('status', [...ALLOWED_SAVED_GUIDE_STATUSES])
+        .order('version', { ascending: false })
+        .order('created_at', { ascending: false });
+
+      if (postLookupErr) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'guide_lookup_failed',
+            message: postLookupErr.message || 'Could not look up the newly saved Expectation Guide.',
+          },
+          500
+        );
+      }
+
+      const newCandidates = (postGuides ?? []).filter(
+        (g) => !preExistingIds.has(g.id) || Number(g.version ?? 0) > maxVersionBefore
+      );
+
+      if (newCandidates.length === 0) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'guide_not_saved',
+            message:
+              'The n8n workflow responded, but no new draft Expectation Guide was saved for this batch. Please try again.',
+          },
+          502
+        );
+      }
+
+      if (newCandidates.length > 1) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'ambiguous_guide_created',
+            message:
+              'Multiple new draft guides were created concurrently for this batch, so the result could not be matched safely. Please refresh and review your guide versions.',
+          },
+          409
+        );
+      }
+
+      verifiedGuide = newCandidates[0];
     }
 
     return jsonResponse({
       ok: true,
-      guide_id: resolvedGuideId ?? undefined,
+      guide_id: verifiedGuide.id,
+      batch_id: verifiedGuide.batch_id,
+      status: verifiedGuide.status,
     });
-  } catch (err) {
-    await logRunSafe({
-      workflow_name: 'expectation_guide',
-      entity_type: 'batch',
-      entity_id: batchId || null,
-      model: 'n8n',
-      status: 'failed',
-      error_code: String(err),
-      latency_ms: Date.now() - startedAt,
-    });
+  } catch {
     return jsonResponse(
       {
         ok: false,

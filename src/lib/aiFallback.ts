@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { callEdgeFunction } from './supabase';
 import { fetchBatchesWithRelations } from './supabaseQueries';
-import type { BatchWithDetails, SupportMessage } from '../types/database';
+import type { BatchWithDetails, ExpectationGuide, SupportMessage } from '../types/database';
 
 export interface ChatEdgeResponse {
   conversation_id: string;
@@ -29,6 +29,23 @@ export interface DraftGuideResult {
   code?: string;
   message?: string;
   guide_id?: string;
+  batch_id?: string;
+  guide?: ExpectationGuide;
+}
+
+export type FarmerDecisionAction = 'APPROVE' | 'REQUEST_CHANGES';
+
+export interface FarmerDecisionResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  action?: FarmerDecisionAction;
+  guide_id?: string;
+  batch_id?: string;
+  status?: string;
+  batch_status?: string;
+  approval_id?: string;
+  guide?: ExpectationGuide;
 }
 
 const SUPPORT_CACHE_PREFIX = 'rr_support_msgs_';
@@ -129,52 +146,326 @@ export async function runSupportChatWithFallback(
   }
 }
 
+async function parseEdgeInvokeError(
+  error: unknown,
+  fallbackMessage: string
+): Promise<{ code: string; message: string }> {
+  let parsedErrBody: { ok?: boolean; code?: string; message?: string; error?: string } | null = null;
+  const ctx = (error as { context?: unknown } | null)?.context;
+  if (ctx && typeof (ctx as Response).clone === 'function') {
+    try {
+      parsedErrBody = (await (ctx as Response).clone().json()) as {
+        ok?: boolean;
+        code?: string;
+        message?: string;
+        error?: string;
+      };
+    } catch {
+      try {
+        const rawText = await (ctx as Response).text();
+        if (rawText.trim()) parsedErrBody = { message: rawText.trim() };
+      } catch {
+        // Ignore unreadable response stream
+      }
+    }
+  }
+
+  const errMessage =
+    (typeof parsedErrBody?.message === 'string' && parsedErrBody.message.trim()) ||
+    (typeof parsedErrBody?.error === 'string' && parsedErrBody.error.trim()) ||
+    (error instanceof Error && error.message ? error.message : '') ||
+    fallbackMessage;
+
+  return {
+    code: parsedErrBody?.code || 'edge_function_error',
+    message: errMessage,
+  };
+}
+
 /**
  * Triggers Expectation Guide generation exclusively through the authenticated
- * `draft-guide` Supabase Edge Function, which invokes the n8n workflow.
+ * `draft-guide` Supabase Edge Function (`supabase.functions.invoke`).
  * Never falls back to client-side or application-side AI generation.
  */
 export async function runDraftGuideWithFallback(
-  _sb: SupabaseClient,
+  sb: SupabaseClient,
   params: {
     batch_id: string;
     redraft_reason?: string;
   }
 ): Promise<DraftGuideResult> {
-  const edgeRes = await callEdgeFunction<{
-    ok: boolean;
-    code?: string;
-    message?: string;
-    guide_id?: string;
-  }>('draft-guide', {
-    batch_id: params.batch_id,
-    redraft_reason: params.redraft_reason,
-  });
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (!sessionData.session?.access_token) {
+      return {
+        ok: false,
+        code: 'not_signed_in',
+        message: 'Please sign in as the farm owner to generate an Expectation Guide.',
+      };
+    }
 
-  if (edgeRes.unreachable) {
+    const body: { batch_id: string; redraft_reason?: string } = {
+      batch_id: params.batch_id,
+    };
+    if (params.redraft_reason?.trim()) {
+      body.redraft_reason = params.redraft_reason.trim();
+    }
+
+    const { data, error } = await sb.functions.invoke<{
+      ok?: boolean;
+      code?: string;
+      message?: string;
+      guide_id?: string;
+      batch_id?: string;
+    }>('draft-guide', { body });
+
+    if (error) {
+      const parsed = await parseEdgeInvokeError(
+        error,
+        'Could not generate the Expectation Guide through draft-guide right now. Please try again.'
+      );
+      return {
+        ok: false,
+        code: parsed.code,
+        message: parsed.message,
+      };
+    }
+
+    if (!data?.ok) {
+      return {
+        ok: false,
+        code: data?.code,
+        message:
+          data?.message ||
+          'Could not generate the Expectation Guide through n8n right now. Please try again.',
+      };
+    }
+
+    const returnedGuideId = typeof data.guide_id === 'string' ? data.guide_id.trim() : '';
+    if (!returnedGuideId) {
+      return {
+        ok: false,
+        code: 'invalid_edge_response',
+        message:
+          'The draft-guide service succeeded without returning a saved guide ID. Please try again.',
+      };
+    }
+
+    const returnedBatchId =
+      data.batch_id !== undefined && data.batch_id !== null ? String(data.batch_id).trim() : '';
+    if (returnedBatchId && returnedBatchId !== params.batch_id) {
+      return {
+        ok: false,
+        code: 'invalid_edge_response',
+        message:
+          'The draft-guide service returned a mismatched batch ID. Please retry for this batch.',
+      };
+    }
+
+    const verifiedBatchId = returnedBatchId || params.batch_id;
+    const { data: savedGuide, error: guideLookupErr } = await sb
+      .from('expectation_guides')
+      .select('*')
+      .eq('id', returnedGuideId)
+      .eq('batch_id', verifiedBatchId)
+      .maybeSingle();
+
+    if (guideLookupErr || !savedGuide) {
+      return {
+        ok: false,
+        code: 'guide_not_found',
+        message:
+          guideLookupErr?.message ||
+          'The drafted Expectation Guide could not be verified in Supabase for this batch. Please retry.',
+      };
+    }
+
+    const normalizedSavedStatus = String(savedGuide.status ?? '').trim().toLowerCase();
+    if (normalizedSavedStatus !== 'draft' && normalizedSavedStatus !== 'pending_review') {
+      return {
+        ok: false,
+        code: 'invalid_guide_status',
+        message: `Retrieved Expectation Guide has status "${savedGuide.status}" instead of "draft" or "pending_review". Please retry.`,
+      };
+    }
+
+    return {
+      ok: true,
+      guide_id: savedGuide.id,
+      batch_id: savedGuide.batch_id,
+      guide: savedGuide as ExpectationGuide,
+    };
+  } catch (err) {
     return {
       ok: false,
       code: 'n8n_service_unavailable',
       message:
-        'Could not reach the Expectation Guide workflow service (Supabase draft-guide Edge Function / n8n). Your batch details are saved—please try again in a moment.',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not reach the draft-guide Edge Function. Please check your connection and try again.',
     };
   }
+}
 
-  if (edgeRes.error || !edgeRes.data?.ok) {
+/**
+ * Sends a verified farmer guide decision (APPROVE or REQUEST_CHANGES) through
+ * the authenticated `farmer-decision` Supabase Edge Function to the second n8n workflow.
+ * Never approves/publishes directly in the browser or invents a guide.
+ */
+export async function runFarmerDecision(
+  sb: SupabaseClient,
+  params: {
+    action: FarmerDecisionAction;
+    batch_id: string;
+    guide_id: string;
+    feedback?: string;
+    idempotency_key?: string;
+  }
+): Promise<FarmerDecisionResult> {
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (!sessionData.session?.access_token) {
+      return {
+        ok: false,
+        code: 'not_signed_in',
+        message: 'Please sign in as the farm owner to continue.',
+      };
+    }
+
+    const batchId = params.batch_id.trim();
+    const guideId = params.guide_id.trim();
+    const feedback = params.feedback?.trim() || '';
+
+    if (!batchId || !guideId) {
+      return {
+        ok: false,
+        code: 'details_missing',
+        message: 'Batch ID and Guide ID are required.',
+      };
+    }
+
+    if (params.action === 'REQUEST_CHANGES' && !feedback) {
+      return {
+        ok: false,
+        code: 'reason_required',
+        message: 'Please enter feedback explaining what needs to be changed before submitting.',
+      };
+    }
+
+    const body: {
+      action: FarmerDecisionAction;
+      batch_id: string;
+      guide_id: string;
+      feedback?: string;
+      idempotency_key?: string;
+    } = {
+      action: params.action,
+      batch_id: batchId,
+      guide_id: guideId,
+    };
+    if (feedback) {
+      body.feedback = feedback;
+    }
+    if (params.idempotency_key?.trim()) {
+      body.idempotency_key = params.idempotency_key.trim();
+    }
+
+    const { data, error } = await sb.functions.invoke<{
+      ok?: boolean;
+      code?: string;
+      message?: string;
+      action?: FarmerDecisionAction;
+      guide_id?: string;
+      batch_id?: string;
+      status?: string;
+      batch_status?: string;
+      approval_id?: string;
+    }>('farmer-decision', { body });
+
+    if (error) {
+      const parsed = await parseEdgeInvokeError(
+        error,
+        'Could not process your Expectation Guide decision right now. Please try again.'
+      );
+      return {
+        ok: false,
+        code: parsed.code,
+        message: parsed.message,
+      };
+    }
+
+    if (!data?.ok) {
+      return {
+        ok: false,
+        code: data?.code,
+        message:
+          data?.message ||
+          'The farmer-decision workflow could not complete your request. Please try again.',
+      };
+    }
+
+    const returnedGuideId = typeof data.guide_id === 'string' ? data.guide_id.trim() : guideId;
+    const returnedBatchId = typeof data.batch_id === 'string' ? data.batch_id.trim() : batchId;
+
+    if (returnedGuideId !== guideId || returnedBatchId !== batchId) {
+      return {
+        ok: false,
+        code: 'invalid_edge_response',
+        message: 'The farmer-decision service returned a mismatched guide or batch ID. Please retry.',
+      };
+    }
+
+    const { data: refreshedGuide, error: lookupErr } = await sb
+      .from('expectation_guides')
+      .select('*')
+      .eq('id', guideId)
+      .eq('batch_id', batchId)
+      .maybeSingle();
+
+    if (lookupErr || !refreshedGuide) {
+      return {
+        ok: false,
+        code: 'guide_not_found',
+        message:
+          lookupErr?.message ||
+          'Could not verify the updated Expectation Guide in Supabase. Please refresh and try again.',
+      };
+    }
+
+    const normalizedStatus = String(refreshedGuide.status ?? '').trim().toLowerCase();
+    if (
+      params.action === 'APPROVE' &&
+      normalizedStatus !== 'approved' &&
+      normalizedStatus !== 'published'
+    ) {
+      return {
+        ok: false,
+        code: 'approval_not_persisted',
+        message: `Approval did not persist as published (current status: "${refreshedGuide.status}"). Please try again.`,
+      };
+    }
+
+    return {
+      ok: true,
+      action: params.action,
+      guide_id: refreshedGuide.id,
+      batch_id: refreshedGuide.batch_id,
+      status: refreshedGuide.status,
+      batch_status: data.batch_status,
+      approval_id: data.approval_id,
+      guide: refreshedGuide as ExpectationGuide,
+      message: data.message,
+    };
+  } catch (err) {
     return {
       ok: false,
-      code: edgeRes.data?.code,
+      code: 'n8n_unreachable',
       message:
-        edgeRes.data?.message ||
-        edgeRes.error ||
-        'Could not generate the Expectation Guide through n8n right now. Please try again.',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not reach the farmer-decision Edge Function. Please check your connection and try again.',
     };
   }
-
-  return {
-    ok: true,
-    guide_id: edgeRes.data.guide_id,
-  };
 }
 
 export async function runRecommendWithFallback(

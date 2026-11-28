@@ -71,12 +71,20 @@ export function StatusChip({
   labelOverride?: string;
 }) {
   if (kind === 'guide') {
-    const s = status as GuideStatus;
-    if (s === 'approved') {
+    const s = String(status ?? '').trim().toLowerCase() as GuideStatus;
+    if (s === 'approved' || s === 'published') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#e3ecd9] text-[#1e341d] text-xs font-medium whitespace-nowrap">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>{labelOverride ?? 'Guide approved'}</span>
+          <span>{labelOverride ?? (s === 'published' ? 'Published' : 'Guide approved')}</span>
+        </span>
+      );
+    }
+    if (s === 'pending_review') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#f6dcc8] text-[#3d1a06] text-xs font-medium whitespace-nowrap">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>{labelOverride ?? 'Pending review'}</span>
         </span>
       );
     }
