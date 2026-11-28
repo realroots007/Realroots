@@ -47,6 +47,80 @@ const QUICK_REPLIES = [
 
 
 const SESSION_STORAGE_PREFIX = 'rr_support_session_';
+const PHONE_STORAGE_PREFIX = 'rr_support_phone_';
+
+function isMaskedPhoneValue(value: string): boolean {
+  const v = value.trim();
+  if (!v) return false;
+  if (/[*•]/.test(v)) return true;
+  if (/x{2,}/i.test(v)) return true;
+  if (/\[phone\s*hidden\]|redacted|hidden/i.test(v)) return true;
+  return false;
+}
+
+function formatUnmaskedPhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || isMaskedPhoneValue(trimmed)) return '';
+  if (/^91[6-9]\d{9}$/.test(trimmed)) {
+    return `+91 ${trimmed.slice(2)}`;
+  }
+  return trimmed;
+}
+
+function getStoredSupportPhone(profileId: string): string {
+  try {
+    const val = window.localStorage.getItem(`${PHONE_STORAGE_PREFIX}${profileId}`);
+    return val ? formatUnmaskedPhone(val) : '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredSupportPhone(profileId: string, phone: string): void {
+  try {
+    const cleaned = phone.trim();
+    if (cleaned) {
+      window.localStorage.setItem(`${PHONE_STORAGE_PREFIX}${profileId}`, cleaned);
+    } else {
+      window.localStorage.removeItem(`${PHONE_STORAGE_PREFIX}${profileId}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function resolveAccountPhone(
+  profile: {
+    phone?: string | null;
+    phone_number?: string | null;
+    mobile?: string | null;
+    phone_redacted?: string | null;
+  } | null,
+  user: {
+    phone?: string | null;
+    user_metadata?: Record<string, unknown>;
+  } | null | undefined
+): string {
+  const meta = user?.user_metadata ?? {};
+  const candidates: Array<unknown> = [
+    profile?.phone,
+    profile?.phone_number,
+    profile?.mobile,
+    meta.phone,
+    meta.phone_number,
+    meta.mobile,
+    meta.contact_phone,
+    user?.phone,
+    profile?.phone_redacted,
+  ];
+
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const formatted = formatUnmaskedPhone(raw);
+    if (formatted) return formatted;
+  }
+  return '';
+}
 
 function generateSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -119,6 +193,12 @@ function SupportAssistantView() {
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSaved, setRatingSaved] = useState(false);
 
+  const accountPhone = resolveAccountPhone(profile, session?.user);
+  const [phoneInput, setPhoneInput] = useState<string>(() => {
+    if (accountPhone) return accountPhone;
+    return profile ? getStoredSupportPhone(profile.id) : '';
+  });
+
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sessionIdRef = useRef<string>(sessionId);
   const sendingRef = useRef<boolean>(false);
@@ -126,6 +206,16 @@ function SupportAssistantView() {
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
+
+  useEffect(() => {
+    if (accountPhone) {
+      setPhoneInput(accountPhone);
+      if (profile) setStoredSupportPhone(profile.id, accountPhone);
+    } else if (profile) {
+      const stored = getStoredSupportPhone(profile.id);
+      if (stored) setPhoneInput(stored);
+    }
+  }, [accountPhone, profile]);
 
   const loadInitialContext = useCallback(async () => {
     if (!profile) return;
@@ -318,9 +408,7 @@ function SupportAssistantView() {
           ? session.user.user_metadata.full_name.trim()
           : '');
       const customerEmail = session?.user?.email?.trim() || '';
-      const phoneNumber =
-        profile.phone_redacted?.trim() ||
-        (typeof session?.user?.phone === 'string' ? session.user.phone.trim() : '');
+      const phoneNumber = phoneInput.trim() || accountPhone;
 
       const res = await fetch('/api/support-chat', {
         method: 'POST',
@@ -493,10 +581,7 @@ function SupportAssistantView() {
       : '') ||
     'Not listed';
   const shopperEmail = session?.user?.email?.trim() || 'Not listed';
-  const shopperPhone =
-    profile?.phone_redacted?.trim() ||
-    (typeof session?.user?.phone === 'string' ? session.user.phone.trim() : '') ||
-    'Not listed';
+  const shopperPhone = phoneInput;
 
   const selectedBatch = batches.find((b) => b.id === selectedBatchId) ?? null;
   const selectedBatchPhotos = [...(selectedBatch?.photos ?? [])].sort(
@@ -566,7 +651,7 @@ function SupportAssistantView() {
             Your details
           </h2>
           <span className="text-xs text-[#3d1a06]/75">
-            From your account (read-only)
+            From your account
           </span>
         </div>
 
@@ -605,11 +690,27 @@ function SupportAssistantView() {
             </label>
             <input
               id="support-shopper-phone"
-              type="text"
-              readOnly
-              aria-readonly="true"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
               value={shopperPhone}
-              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#efe1cc] border border-[#a89074]/40 text-sm text-[#3d1a06] cursor-default focus:outline-none"
+              placeholder="Enter phone number"
+              onChange={(e) => {
+                const next = e.target.value;
+                setPhoneInput(next);
+                if (profile) {
+                  setStoredSupportPhone(profile.id, next);
+                }
+              }}
+              onBlur={() => {
+                const cleaned = phoneInput.trim();
+                if (!cleaned || cleaned === accountPhone) return;
+                const sb = getSupabaseClient();
+                if (sb && session?.user) {
+                  void sb.auth.updateUser({ data: { phone: cleaned } }).catch(() => {});
+                }
+              }}
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#fcf6ec] border border-[#a89074]/50 text-sm text-[#3d1a06] tabular-nums"
             />
           </div>
         </div>

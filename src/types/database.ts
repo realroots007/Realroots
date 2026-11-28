@@ -28,6 +28,9 @@ export interface Profile {
   full_name: string | null;
   role: AppRole;
   phone_redacted: string | null;
+  phone?: string | null;
+  phone_number?: string | null;
+  mobile?: string | null;
   created_at: string;
 }
 
