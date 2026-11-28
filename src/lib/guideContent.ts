@@ -167,7 +167,7 @@ const HEADING_PATTERNS: Array<{ key: SectionKey; pattern: RegExp }> = [
   {
     key: 'whatToExpect',
     pattern:
-      /^(?:what to expect(?: from this batch)?|normal variation|natural variation|expected variation|key expectations)$/i,
+      /^(?:what to expect(?: from this batch)?|normal variations?|natural variations?|expected variations?|key expectations)$/i,
   },
   {
     key: 'shelfLife',
