@@ -320,6 +320,11 @@ function CheckoutFlow() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (!deliveryDate || deliveryDate < minDate) {
+              setError('Please choose a future delivery date. Past dates are not available.');
+              return;
+            }
+            setError(null);
             setStep(2);
           }}
           className="rounded-2xl bg-[#f7e7d0] border border-[#a89074]/40 p-6 space-y-5"

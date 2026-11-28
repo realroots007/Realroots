@@ -44,7 +44,9 @@ export function formatSlotLabel(slot: DeliverySlot | string | null | undefined):
 }
 
 export function getTomorrowDateString(): string {
-  const now = getNow();
+  // Delivery scheduling must use the real current date, not the frozen demo clock.
+  // Otherwise the checkout calendar eventually offers dates that are already in the past.
+  const now = new Date();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const y = tomorrow.getFullYear();
   const m = String(tomorrow.getMonth() + 1).padStart(2, '0');
