@@ -449,24 +449,88 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Re-save draft_text explicitly after n8n completes. This invokes the database
+    // synchronisation trigger even if n8n inserted the row first and populated
+    // structured columns later (or inserted content_json as NULL).
+    const { data: guideBeforeSync, error: guideBeforeSyncErr } = await serviceClient
+      .from('expectation_guides')
+      .select('draft_text')
+      .eq('id', verifiedGuide.id)
+      .eq('batch_id', batchId)
+      .maybeSingle();
+
+    if (guideBeforeSyncErr || !guideBeforeSync) {
+      return jsonResponse(
+        { ok: false, code: 'guide_content_lookup_failed', message: guideBeforeSyncErr?.message || 'Could not read the saved Expectation Guide content.' },
+        500
+      );
+    }
+
     const { error: productSyncErr } = await serviceClient
       .from('expectation_guides')
-      .update({ product_name: canonicalProductName })
+      .update({
+        product_name: canonicalProductName,
+        draft_text: guideBeforeSync.draft_text,
+      })
       .eq('id', verifiedGuide.id)
       .eq('batch_id', batchId);
 
     if (productSyncErr) {
       return jsonResponse(
-        { ok: false, code: 'guide_product_sync_failed', message: 'The guide was generated but its product link could not be verified. Please retry.' },
+        { ok: false, code: 'guide_product_sync_failed', message: 'The guide was generated but its product link and structured sections could not be synchronised. Please retry.' },
         500
+      );
+    }
+
+    // Verify all six shopper-facing sections before telling the farmer generation
+    // succeeded. The database trigger extracts these from the saved guide text.
+    const { data: syncedGuide, error: syncedGuideErr } = await serviceClient
+      .from('expectation_guides')
+      .select('id, batch_id, status, content_json, comparison_summary, storage_instructions')
+      .eq('id', verifiedGuide.id)
+      .eq('batch_id', batchId)
+      .maybeSingle();
+
+    if (syncedGuideErr || !syncedGuide) {
+      return jsonResponse(
+        { ok: false, code: 'guide_verification_failed', message: syncedGuideErr?.message || 'Could not verify the saved Expectation Guide sections.' },
+        500
+      );
+    }
+
+    const guideContent = (syncedGuide.content_json ?? {}) as Record<string, unknown>;
+    const hasText = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+    const hasVariations = Array.isArray(guideContent.what_to_expect) &&
+      guideContent.what_to_expect.some((item) => typeof item === 'string' && item.trim().length > 0);
+    const missingSections = [
+      !hasText(guideContent.looks_like) ? 'What this batch looks like' : null,
+      !hasVariations ? 'Normal variation' : null,
+      !hasText(guideContent.freshness) ? 'Freshness' : null,
+      !hasText(syncedGuide.storage_instructions) ? 'Storage' : null,
+      !hasText(syncedGuide.comparison_summary) ? 'This batch vs store look' : null,
+      !hasText(guideContent.what_to_know) ? 'What to know' : null,
+    ].filter((section): section is string => Boolean(section));
+
+    if (missingSections.length > 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'guide_sections_incomplete',
+          message: `The Expectation Guide was saved, but these sections are missing: ${missingSections.join(', ')}. Please regenerate the guide or review the n8n Expectation Guide workflow output.`,
+          guide_id: syncedGuide.id,
+          batch_id: syncedGuide.batch_id,
+          missing_sections: missingSections,
+        },
+        422
       );
     }
 
     return jsonResponse({
       ok: true,
-      guide_id: verifiedGuide.id,
-      batch_id: verifiedGuide.batch_id,
-      status: verifiedGuide.status,
+      guide_id: syncedGuide.id,
+      batch_id: syncedGuide.batch_id,
+      status: syncedGuide.status,
+      sections_verified: true,
     });
   } catch {
     return jsonResponse(
