@@ -12,7 +12,12 @@ import {
 } from '../lib/formatters';
 import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
+import {
+  fetchBatchesWithRelations,
+  isEligibleShopBatchStatus,
+  isOrderableBatchStatus,
+  selectLatestPublishedGuide,
+} from '../lib/supabaseQueries';
 import { BatchWithDetails, SupermarketStandard } from '../types/database';
 import {
   ComparisonPanels,
@@ -79,15 +84,11 @@ export function ProductPage() {
         return;
       }
 
-      const norm = (val: unknown) => String(val ?? '').trim().toLowerCase();
       const raw = data;
       const approvedGuide = selectLatestPublishedGuide(raw.guides);
 
-      // Rule 1: Only active or sold_out batches with an approved guide are viewable on the product page
-      if (
-        !approvedGuide ||
-        (norm(raw.status) !== 'active' && norm(raw.status) !== 'sold_out')
-      ) {
+      // Rule 1: Only batches with an approved/published guide are viewable on the product page
+      if (!approvedGuide || !isEligibleShopBatchStatus(raw.status, true)) {
         setBatch(null);
         setLoading(false);
         return;
@@ -157,8 +158,11 @@ export function ProductPage() {
 
   const produceName = batch.product?.name ?? 'Produce';
   const unit = batch.product?.unit ?? 'kg';
-  const isAvailable =
-    String(batch.status ?? '').trim().toLowerCase() === 'active' && batch.stock_qty > 0;
+  const isAvailable = isOrderableBatchStatus(
+    batch.status,
+    batch.stock_qty,
+    Boolean(batch.approved_guide)
+  );
   const maxQty = Math.max(1, Math.floor(batch.stock_qty));
 
   const handleAddToBasket = () => {

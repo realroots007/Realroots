@@ -1,19 +1,34 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Filter, MapPin, Search, ShieldCheck, SlidersHorizontal, Sprout, X } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  BookOpen,
+  Filter,
+  MapPin,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { getFarmOwnerInfo } from '../config';
 import { useAuth } from '../context/AuthContext';
+import { useBasket } from '../context/BasketContext';
 import { PREVIEW_BATCHES, PREVIEW_FARMS, PREVIEW_PRODUCTS } from '../data/previewFixtures';
 import {
   daysSinceHarvest,
+  formatDate,
   formatProduceUnit,
-  formatRelativeHarvest,
   isMissingRelationOrFunctionError,
 } from '../lib/formatters';
 import { runRecommendWithFallback } from '../lib/aiFallback';
 import { resolveGuideContent } from '../lib/guideContent';
-import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
+import { getSignedStorageUrl, getSupabaseClient } from '../lib/supabase';
+import {
+  fetchBatchesWithRelations,
+  isEligibleShopBatchStatus,
+  isOrderableBatchStatus,
+  selectLatestPublishedGuide,
+} from '../lib/supabaseQueries';
 import { BatchWithDetails, Farm, ProduceCategory, Product } from '../types/database';
 import {
   BatchPhotoView,
@@ -37,6 +52,8 @@ interface RecItem {
 
 export function ShopPage() {
   const { mode, profile } = useAuth();
+  const { addItem } = useBasket();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [batches, setBatches] = useState<BatchWithDetails[]>([]);
   const [farms, setFarms] = useState<Farm[]>([]);
@@ -101,12 +118,11 @@ export function ShopPage() {
     try {
       const [batchesRes, farmsRes, productsRes] = await Promise.all([
         fetchBatchesWithRelations(sb, {
-          statuses: ['active', 'sold_out'],
           orderBy: 'harvest_date',
           include: ['product', 'farm', 'photos', 'guides'],
         }),
         sb.from('farms').select('*').order('id'),
-        sb.from('products').select('*').eq('active', true).order('id'),
+        sb.from('products').select('*').order('id'),
       ]);
 
       if (batchesRes.error && !isMissingRelationOrFunctionError(batchesRes.error)) {
@@ -119,50 +135,57 @@ export function ShopPage() {
         throw productsRes.error;
       }
 
-      let raw = (batchesRes.data ?? []) as Array<
+      const raw = (batchesRes.data ?? []) as Array<
         BatchWithDetails & { guides?: BatchWithDetails['guides'] }
       >;
+      const loadedFarms = (farmsRes.data ?? []) as Farm[];
+      const loadedProducts = (productsRes.data ?? []) as Product[];
+      const farmById = new Map(loadedFarms.map((f) => [f.id, f]));
+      const productById = new Map(loadedProducts.map((p) => [p.id, p]));
 
-      if (raw.length === 0) {
-        const allBatchesRes = await fetchBatchesWithRelations(sb, {
-          orderBy: 'harvest_date',
-          include: ['product', 'farm', 'photos', 'guides'],
-        });
-        if (!allBatchesRes.error && allBatchesRes.data.length > 0) {
-          raw = allBatchesRes.data as Array<
-            BatchWithDetails & { guides?: BatchWithDetails['guides'] }
-          >;
-        }
-      }
-
-      const norm = (val: unknown) => String(val ?? '').trim().toLowerCase();
-
-      // Enforce non-negotiable Rule 1 on client as well as RLS:
-      // only active or sold_out batches with an approved guide are shown in Shop
-      const approvedList: BatchWithDetails[] = raw
+      // Enforce non-negotiable rules:
+      // 1. Only batches with an approved/published guide (and not closed/needs_attention)
+      // 2. Only batches for which at least one batch photo has been uploaded
+      const candidateList: BatchWithDetails[] = raw
         .map((b) => {
           const approvedGuide = selectLatestPublishedGuide(b.guides);
-          return { ...b, approved_guide: approvedGuide };
+          return {
+            ...b,
+            product: b.product ?? productById.get(b.product_id),
+            farm: b.farm ?? farmById.get(b.farm_id),
+            approved_guide: approvedGuide,
+          };
         })
         .filter(
           (b) =>
-            (norm(b.status) === 'active' || norm(b.status) === 'sold_out') &&
-            Boolean(b.approved_guide)
+            isEligibleShopBatchStatus(b.status, Boolean(b.approved_guide)) &&
+            (b.photos ?? []).some(
+              (p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0
+            )
         );
 
-      const loadedFarms = (farmsRes.data ?? []) as Farm[];
-      const loadedProducts = (productsRes.data ?? []) as Product[];
+      const approvedList = (
+        await Promise.all(
+          candidateList.map(async (b) => {
+            const validPhotos = (b.photos ?? [])
+              .filter((p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0)
+              .sort((a, x) => Number(x.is_primary) - Number(a.is_primary));
+            const primary = validPhotos[0];
+            if (!primary) return null;
+            const signed = await getSignedStorageUrl('batch-photos', primary.storage_path);
+            if (primary.storage_path.startsWith('sample_images/')) {
+              return signed ? b : null;
+            }
+            return b;
+          })
+        )
+      ).filter((b): b is BatchWithDetails => Boolean(b));
 
       setFarms(loadedFarms.length > 0 ? loadedFarms : PREVIEW_FARMS);
       setProducts(loadedProducts.length > 0 ? loadedProducts : PREVIEW_PRODUCTS);
 
-      if (approvedList.length === 0) {
-        setBatches(PREVIEW_BATCHES);
-        setUsingSampleFallback(true);
-      } else {
-        setBatches(approvedList);
-        setUsingSampleFallback(false);
-      }
+      setBatches(approvedList);
+      setUsingSampleFallback(false);
 
       // Shopper preferences & recommendations
       if (profile && profile.role === 'shopper') {
@@ -264,6 +287,21 @@ export function ShopPage() {
         return (b.harvest_date ?? '').localeCompare(a.harvest_date ?? '');
       });
   }, [batches, search, selectedCategories, selectedFarms, inStockOnly, harvestWindow, sortBy]);
+
+  const productsWithPhotos = useMemo(
+    () => products.filter((prod) => batches.some((b) => b.product_id === prod.id)),
+    [products, batches]
+  );
+
+  const handleAddToBag = useCallback(
+    (batch: BatchWithDetails) => {
+      const isSoldOut = batch.status === 'sold_out' || batch.stock_qty <= 0;
+      if (isSoldOut) return;
+      addItem(batch.id, 1, Math.max(1, Math.floor(batch.stock_qty)));
+      navigate('/basket');
+    },
+    [addItem, navigate]
+  );
 
   const FilterControls = (
     <div className="space-y-6">
@@ -523,25 +561,34 @@ export function ShopPage() {
             {filteredBatches.length === 0 ? (
               <div className="rounded-2xl bg-[#f7e7d0] border border-[#a89074]/40 p-8 text-center space-y-3">
                 <p className="font-serif-brand text-xl font-bold text-[#1e341d]">
-                  No active batches for that selection right now.
+                  {batches.length === 0
+                    ? 'No products with uploaded batch photos are available right now.'
+                    : 'No active batches for that selection right now.'}
                 </p>
                 <p className="text-sm text-[#3d1a06]/85">
-                  Try showing all {batches.length} available batches or pick another vegetable below.
+                  {batches.length === 0
+                    ? 'Products appear here once batch photos are uploaded and their expectation guide is approved.'
+                    : `Try showing all ${batches.length} available batches.`}
                 </p>
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-medium cursor-pointer"
-                >
-                  Show all available batches
-                </button>
+                {batches.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-medium cursor-pointer"
+                  >
+                    Show all available batches
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
                 {filteredBatches.map((batch) => {
                   const isSoldOut = batch.status === 'sold_out' || batch.stock_qty <= 0;
+                  const validPhotos = (batch.photos ?? []).filter(
+                    (p) => typeof p.storage_path === 'string' && p.storage_path.trim().length > 0
+                  );
                   const primaryPhoto =
-                    batch.photos?.find((p) => p.is_primary) ?? batch.photos?.[0] ?? null;
+                    validPhotos.find((p) => p.is_primary) ?? validPhotos[0] ?? null;
                   const unit = batch.product?.unit ?? 'kg';
                   const guide = batch.approved_guide;
                   const resolvedGuide = guide ? resolveGuideContent(guide) : null;
@@ -552,7 +599,7 @@ export function ShopPage() {
                     <article
                       key={batch.id}
                       className={`rounded-2xl border border-[#a89074]/40 p-4 flex flex-col justify-between gap-4 ${
-                        isSoldOut ? 'bg-[#f7e7d0]/50 opacity-75' : 'bg-[#f7e7d0]'
+                        isSoldOut ? 'bg-[#f7e7d0]/55 opacity-80' : 'bg-[#f7e7d0]'
                       }`}
                     >
                       <div className="space-y-3">
@@ -561,67 +608,71 @@ export function ShopPage() {
                           produceName={batch.product?.name ?? 'Produce'}
                           category={batch.product?.category}
                           illustrative={batch.illustrative_data}
-                          className="h-44"
+                          className="aspect-[4/3] w-full"
                         />
 
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <h2 className="font-serif-brand text-xl font-bold text-[#1e341d] leading-snug">
                                 {batch.product?.name ?? 'Produce'}
                               </h2>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#3d1a06]/75 mt-0.5">
-                                <span className="font-mono font-semibold text-[#1e341d]">{batch.batch_code}</span>
-                                <span>·</span>
+                              <div className="text-xs text-[#3d1a06]/80 mt-0.5">
+                                <span className="font-semibold text-[#1e341d]">Batch ID:</span>{' '}
                                 <span className="font-mono">{batch.id}</span>
-                                {batch.product?.category && (
-                                  <>
-                                    <span>·</span>
-                                    <span>{batch.product.category}</span>
-                                  </>
-                                )}
+                                {batch.batch_code ? (
+                                  <span className="font-mono text-[#3d1a06]/70"> ({batch.batch_code})</span>
+                                ) : null}
                               </div>
                             </div>
-                            <StatusChip kind="guide" status="approved" />
+                            <StatusChip
+                              kind="guide"
+                              status={guide?.status ?? 'approved'}
+                            />
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#3d1a06]/85">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#3d1a06]/90">
                             <span className="font-medium">
-                              {batch.farm?.name}
+                              <strong className="text-[#1e341d]">Farm:</strong>{' '}
+                              {batch.farm?.name ?? 'Local farm'}
                               {batch.farm?.location ? ` · ${batch.farm.location}` : ''}
                             </span>
                             {batch.farm && (
                               <StatusChip kind="farm" status={batch.farm.verification_status} />
                             )}
-                            {batch.farm?.verification_reference && (
-                              <span className="font-mono text-[11px] text-[#1e341d]">
-                                {batch.farm.verification_reference}
-                              </span>
-                            )}
                           </div>
 
-                          <div className="text-sm text-[#3d1a06]/85">
-                            {formatRelativeHarvest(batch.harvest_date)}
-                          </div>
-
-                          <div className="flex items-baseline justify-between gap-2 pt-1">
+                          <div className="flex items-baseline justify-between gap-2 pt-0.5">
                             <span className="text-lg font-bold text-[#1e341d] tabular-nums">
                               {formatProduceUnit(batch.price, unit)}
                             </span>
                             {isSoldOut ? (
-                              <span className="text-sm font-semibold text-[#3d1a06]/80">
-                                Sold out
+                              <span className="text-sm font-semibold text-[#a8431f]">
+                                Sold out (0 {unit} available)
                               </span>
                             ) : (
                               <span
-                                className={`text-sm font-medium tabular-nums ${
-                                  batch.stock_qty < 5 ? 'text-[#a8431f] font-semibold' : 'text-[#3d1a06]/85'
+                                className={`text-sm font-semibold tabular-nums ${
+                                  batch.stock_qty < 5 ? 'text-[#a8431f]' : 'text-[#1e341d]'
                                 }`}
                               >
-                                {batch.stock_qty} {unit} left
+                                {batch.stock_qty} {unit} available
                               </span>
                             )}
                           </div>
+
+                          <dl className="grid grid-cols-2 gap-2 rounded-xl bg-[#fcf6ec]/85 border border-[#a89074]/30 p-2.5 text-xs text-[#3d1a06]">
+                            <div>
+                              <dt className="font-semibold text-[#1e341d]">Harvest date</dt>
+                              <dd className="mt-0.5">{formatDate(batch.harvest_date)}</dd>
+                            </div>
+                            <div>
+                              <dt className="font-semibold text-[#1e341d]">Available date</dt>
+                              <dd className="mt-0.5">
+                                {batch.available_from ? formatDate(batch.available_from) : 'Not listed'}
+                              </dd>
+                            </div>
+                          </dl>
 
                           {(shelfLife || storageText || guide?.id) && (
                             <div className="rounded-xl bg-[#fcf6ec]/80 border border-[#a89074]/30 p-2.5 text-xs text-[#3d1a06]/90 space-y-1">
@@ -637,32 +688,39 @@ export function ShopPage() {
                               )}
                               {guide?.id && (
                                 <div className="text-[11px] text-[#3d1a06]/70 font-mono">
-                                  Guide: {guide.id}
+                                  Guide: {guide.id} (v{guide.version})
                                 </div>
                               )}
                             </div>
                           )}
 
                           {batch.farmer_notes && (
-                            <p className="text-sm italic text-[#3d1a06]/90 pt-1">
+                            <p className="text-sm italic text-[#3d1a06]/90 pt-0.5">
                               &ldquo;{batch.farmer_notes}&rdquo;
                             </p>
                           )}
                         </div>
                       </div>
 
-                      {isSoldOut ? (
-                        <div className="min-h-[44px] px-4 py-2 rounded-xl border border-[#a89074]/50 text-center text-sm font-medium text-[#3d1a06]/75 flex items-center justify-center">
-                          Sold out
-                        </div>
-                      ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         <Link
                           to={`/batch/${batch.id}`}
-                          className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold flex items-center justify-center hover:opacity-95"
+                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#fcf6ec] border border-[#1e341d] text-[#1e341d] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#e3ecd9]"
                         >
-                          See what to expect
+                          <BookOpen className="w-4 h-4 shrink-0" />
+                          <span>Expectation guide</span>
                         </Link>
-                      )}
+
+                        <button
+                          type="button"
+                          disabled={isSoldOut}
+                          onClick={() => handleAddToBag(batch)}
+                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ShoppingBag className="w-4 h-4 shrink-0" />
+                          <span>{isSoldOut ? 'Sold out' : 'Add to bag'}</span>
+                        </button>
+                      </div>
                     </article>
                   );
                 })}
@@ -758,22 +816,27 @@ export function ShopPage() {
         </section>
       )}
 
-      {/* Full 12-Vegetable Seasonal Catalog */}
-      {!loading && products.length > 0 && (
-        <section id="seasonal-catalog" aria-label="All seasonal vegetables" className="space-y-4 pt-2 scroll-mt-24">
+      {/* Seasonal Produce with Uploaded Batch Photos */}
+      {!loading && productsWithPhotos.length > 0 && (
+        <section id="seasonal-catalog" aria-label="Available produce" className="space-y-4 pt-2 scroll-mt-24">
           <div>
             <h2 className="font-serif-brand text-2xl font-bold text-[#1e341d]">
-              All seasonal vegetables ({products.length})
+              Available produce ({productsWithPhotos.length})
             </h2>
             <p className="text-sm text-[#3d1a06]/85">
-              Complete Real Roots produce catalog. Vegetables with an active harvest batch are ready to order now.
+              Products with uploaded batch photos and approved expectation guides.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {products.map((prod) => {
-              const prodBatches = batches.filter((b) => b.product_id === prod.id && b.status === 'active');
-              const primaryBatch = prodBatches[0] ?? null;
+            {productsWithPhotos.map((prod) => {
+              const prodBatches = batches.filter(
+                (b) =>
+                  b.product_id === prod.id &&
+                  isOrderableBatchStatus(b.status, b.stock_qty, Boolean(b.approved_guide))
+              );
+              const primaryBatch = prodBatches[0] ?? batches.find((b) => b.product_id === prod.id) ?? null;
+              if (!primaryBatch) return null;
 
               return (
                 <div
@@ -790,38 +853,25 @@ export function ShopPage() {
                           {prod.category} · per {prod.unit} · <span className="font-mono">{prod.id}</span>
                         </p>
                       </div>
-                      {primaryBatch ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#e3ecd9] text-[#1e341d] text-[11px] font-semibold whitespace-nowrap">
-                          <ShieldCheck className="w-3 h-3" />
-                          <span>In season</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#f7e7d0] text-[#3d1a06]/80 text-[11px] font-medium whitespace-nowrap">
-                          <Sprout className="w-3 h-3" />
-                          <span>Catalog</span>
-                        </span>
-                      )}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#e3ecd9] text-[#1e341d] text-[11px] font-semibold whitespace-nowrap">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>In season</span>
+                      </span>
                     </div>
                     {prod.description && (
                       <p className="text-xs text-[#3d1a06]/85">{prod.description}</p>
                     )}
                   </div>
 
-                  {primaryBatch ? (
-                    <Link
-                      to={`/batch/${primaryBatch.id}`}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-xs font-semibold flex items-center justify-between gap-2 hover:opacity-95"
-                    >
-                      <span>
-                        {formatProduceUnit(primaryBatch.price, prod.unit)} · {primaryBatch.stock_qty} {prod.unit} left
-                      </span>
-                      <span className="underline">View batch</span>
-                    </Link>
-                  ) : (
-                    <div className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#f7e7d0]/70 border border-[#a89074]/30 text-xs text-[#3d1a06]/80 flex items-center">
-                      Next farm harvest coming soon
-                    </div>
-                  )}
+                  <Link
+                    to={`/batch/${primaryBatch.id}`}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-xs font-semibold flex items-center justify-between gap-2 hover:opacity-95"
+                  >
+                    <span>
+                      {formatProduceUnit(primaryBatch.price, prod.unit)} · {primaryBatch.stock_qty} {prod.unit} available
+                    </span>
+                    <span className="underline">Expectation guide</span>
+                  </Link>
                 </div>
               );
             })}

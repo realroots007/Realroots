@@ -17,6 +17,35 @@ export function isEligiblePublishedGuideStatus(status: unknown): boolean {
   return norm === 'approved' || norm === 'published';
 }
 
+export function isEligibleShopBatchStatus(
+  status: unknown,
+  hasApprovedGuide: boolean
+): boolean {
+  if (!hasApprovedGuide) return false;
+  const norm = String(status ?? '').trim().toLowerCase();
+  return (
+    norm === 'active' ||
+    norm === 'sold_out' ||
+    norm === 'published' ||
+    norm === 'approved' ||
+    norm === 'draft'
+  );
+}
+
+export function isOrderableBatchStatus(
+  status: unknown,
+  stockQty: number,
+  hasApprovedGuide: boolean
+): boolean {
+  if (!hasApprovedGuide || stockQty <= 0) return false;
+  const norm = String(status ?? '').trim().toLowerCase();
+  return (
+    norm !== 'sold_out' &&
+    norm !== 'closed' &&
+    norm !== 'needs_attention'
+  );
+}
+
 export function selectLatestPublishedGuide(
   guides: ExpectationGuide[] | null | undefined
 ): ExpectationGuide | undefined {

@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ClipboardList,
   Edit3,
+  ExternalLink,
+  Eye,
   LayoutDashboard,
   PlusCircle,
   RefreshCw,
@@ -40,8 +42,10 @@ import {
   SupermarketStandard,
 } from '../types/database';
 import {
-  BatchPhotoView,
+  BatchPhotoGallery,
+  ComparisonPanels,
   ErrorBanner,
+  GuideCard,
   PageSkeleton,
   PlaceholderImage,
   RoleGate,
@@ -939,9 +943,14 @@ function ReviewGuidePanel({
     () => [...(batch?.guides ?? [])].sort((a, b) => b.version - a.version),
     [batch]
   );
+  const publishedGuide = useMemo(
+    () => selectLatestPublishedGuide(batch?.guides),
+    [batch]
+  );
   const currentGuide: ExpectationGuide | null =
     guidesSorted.find((g) => g.status === 'draft') ??
     guidesSorted.find((g) => g.status === 'pending_review') ??
+    publishedGuide ??
     guidesSorted[0] ??
     null;
 
@@ -1011,7 +1020,13 @@ function ReviewGuidePanel({
   const normalizedGuideStatus = String(currentGuide?.status ?? '').trim().toLowerCase();
   const isDraftGuide = normalizedGuideStatus === 'draft';
   const isPendingReviewGuide = normalizedGuideStatus === 'pending_review';
+  const isPublishedGuide =
+    normalizedGuideStatus === 'approved' || normalizedGuideStatus === 'published';
   const canRequestChanges = isDraftGuide || isPendingReviewGuide;
+  const isShopperVisibleBatch =
+    batch.status === 'active' || batch.status === 'sold_out';
+  const publishedTimestamp =
+    currentGuide?.published_at ?? currentGuide?.approved_at ?? currentGuide?.created_at ?? null;
 
   const handleSaveEdits = async () => {
     if (!currentGuide || !isDraftGuide || actionLockRef.current) return;
@@ -1225,12 +1240,27 @@ function ReviewGuidePanel({
         </select>
       </div>
 
-      {/* Peach disclaimer banner */}
-      <div className="rounded-2xl bg-[#f6dcc8] border border-[#a8431f]/40 p-4 text-sm text-[#3d1a06] space-y-1">
-        <p className="font-medium">
-          Expectation Guide drafts are generated from your photos and details. Check every line before you approve. Shoppers only see approved guides.
-        </p>
-      </div>
+      {/* Dynamic top notification */}
+      {isPublishedGuide ? (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#e3ecd9] border border-[#1e341d]/30 p-4 text-sm text-[#1e341d] flex items-start gap-3"
+        >
+          <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-[#1e341d]" />
+          <div className="space-y-1">
+            <p className="font-semibold">Expectation Guide Published Successfully.</p>
+            <p>
+              Your guide has been approved and published. Shoppers can now view this Expectation Guide on the product page along with the product and batch information.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-2xl bg-[#f6dcc8] border border-[#a8431f]/40 p-4 text-sm text-[#3d1a06] space-y-1">
+          <p className="font-medium">
+            Expectation Guide drafts are generated from your photos and details. Check every line before you approve. Shoppers only see approved guides.
+          </p>
+        </div>
+      )}
 
       {Boolean(err) && (
         <ErrorBanner
@@ -1257,7 +1287,7 @@ function ReviewGuidePanel({
             : 'Generating Expectation Guide via draft-guide workflow...'}
         </div>
       )}
-      {msg && (
+      {msg && !(isPublishedGuide && msg.toLowerCase().includes('approved and published')) && (
         <div role="status" className="rounded-2xl bg-[#e3ecd9] border border-[#a89074]/40 p-4 text-sm font-semibold text-[#1e341d] flex items-center gap-2">
           <CheckCircle2 className="w-5 h-5" />
           <span>{msg}</span>
@@ -1278,22 +1308,175 @@ function ReviewGuidePanel({
             {busy ? 'Generating Expectation Guide...' : 'Draft guide now'}
           </button>
         </div>
+      ) : isPublishedGuide ? (
+        <div className="space-y-6">
+          {/* Published guide record card */}
+          <div className="rounded-2xl bg-[#f7e7d0] border border-[#a89074]/40 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-serif-brand text-2xl font-bold text-[#1e341d]">
+                    {batch.product?.name ?? 'Produce'}
+                  </h2>
+                  <StatusChip
+                    kind="guide"
+                    status={currentGuide.status}
+                    labelOverride="Published"
+                  />
+                  <span className="px-2.5 py-1 rounded-lg bg-[#fcf6ec] border border-[#a89074]/40 text-xs font-semibold text-[#1e341d]">
+                    v{currentGuide.version}
+                  </span>
+                </div>
+                <p className="text-sm text-[#3d1a06]/85">
+                  Published {publishedTimestamp ? formatDate(publishedTimestamp) : '—'} ·{' '}
+                  {batch.batch_code}
+                </p>
+              </div>
+
+              {isShopperVisibleBatch && (
+                <Link
+                  to={`/batch/${batch.id}`}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#1e341d] text-[#f7e7d0] text-sm font-semibold inline-flex items-center gap-2"
+                >
+                  <span>View shopper product page</span>
+                  <ExternalLink className="w-4 h-4" />
+                </Link>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-[#e3ecd9] border border-[#1e341d]/25 px-4 py-3 text-sm text-[#1e341d] flex items-start gap-2.5">
+              <Eye className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {isShopperVisibleBatch
+                  ? `Shopper visibility: Live on the product page for ${batch.product?.name ?? 'this produce'} (${batch.status === 'sold_out' ? 'batch marked sold out' : 'active listing'}).`
+                  : `Guide status is Published. Shoppers see the guide on the product page once the batch status is active or sold out (current batch status: ${batch.status}).`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-5 space-y-2">
+                <div className="text-sm font-semibold text-[#1e341d]">
+                  Batch photographs
+                </div>
+                <BatchPhotoGallery
+                  photos={batch.photos}
+                  produceName={batch.product?.name ?? 'Produce'}
+                  category={batch.product?.category}
+                  illustrative={batch.illustrative_data}
+                />
+              </div>
+
+              <dl className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Product name
+                  </dt>
+                  <dd className="font-semibold text-[#1e341d] mt-0.5">
+                    {batch.product?.name ?? 'Not listed'}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Product category
+                  </dt>
+                  <dd className="font-medium text-[#3d1a06] mt-0.5">
+                    {batch.product?.category ?? 'Not listed'}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Product ID
+                  </dt>
+                  <dd className="font-mono text-xs text-[#3d1a06] mt-0.5 break-all">
+                    {batch.product?.id ?? batch.product_id}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Batch ID &amp; code
+                  </dt>
+                  <dd className="font-mono text-xs text-[#3d1a06] mt-0.5 break-all">
+                    {batch.batch_code} ({batch.id})
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Harvest date
+                  </dt>
+                  <dd className="font-medium text-[#3d1a06] mt-0.5">
+                    {formatDate(batch.harvest_date)}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Quantity &amp; price
+                  </dt>
+                  <dd className="font-medium text-[#3d1a06] mt-0.5 tabular-nums">
+                    {batch.stock_qty} {batch.product?.unit ?? ''} ·{' '}
+                    {formatProduceUnit(batch.price, batch.product?.unit ?? 'kg')}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Expectation Guide ID
+                  </dt>
+                  <dd className="font-mono text-xs text-[#3d1a06] mt-0.5 break-all">
+                    {currentGuide.id}
+                  </dd>
+                </div>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-3">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#1e341d]/80">
+                    Version &amp; published date
+                  </dt>
+                  <dd className="font-medium text-[#3d1a06] mt-0.5">
+                    v{currentGuide.version} ·{' '}
+                    {publishedTimestamp ? formatDate(publishedTimestamp) : 'Not listed'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+
+          {/* Approved Expectation Guide structured breakdown */}
+          <GuideCard
+            guide={currentGuide}
+            produceName={batch.product?.name ?? 'Produce'}
+            harvestDate={batch.harvest_date}
+            farm={batch.farm}
+          />
+
+          <ComparisonPanels
+            produceName={batch.product?.name ?? 'Produce'}
+            category={batch.product?.category}
+            photos={batch.photos}
+            standard={standard}
+            comparisonSummary={comparisonSummary || undefined}
+            illustrative={batch.illustrative_data}
+          />
+
+          {currentGuide.draft_text && (
+            <div className="rounded-2xl bg-[#f7e7d0] border border-[#a89074]/40 p-5 sm:p-6 space-y-2">
+              <h3 className="font-serif-brand text-lg font-bold text-[#1e341d]">
+                Expectation Guide
+              </h3>
+              <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/35 p-4 text-sm text-[#3d1a06] leading-relaxed whitespace-pre-line">
+                {currentGuide.draft_text}
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Photos vs Store look */}
           <div className="lg:col-span-5 space-y-4">
             <div className="space-y-2">
               <div className="text-sm font-semibold text-[#1e341d]">Your photos</div>
-              {(batch.photos ?? []).map((p) => (
-                <BatchPhotoView
-                  key={p.id}
-                  photo={p}
-                  produceName={batch.product?.name ?? 'Produce'}
-                  category={batch.product?.category}
-                  illustrative={batch.illustrative_data}
-                  className="h-44"
-                />
-              ))}
+              <BatchPhotoGallery
+                photos={batch.photos}
+                produceName={batch.product?.name ?? 'Produce'}
+                category={batch.product?.category}
+                illustrative={batch.illustrative_data}
+              />
             </div>
             <div className="space-y-2">
               <div className="text-sm font-semibold text-[#1e341d]">Store look reference (washed &amp; shiny)</div>
@@ -1302,7 +1485,7 @@ function ReviewGuidePanel({
                 category={batch.product?.category}
                 variant="store"
                 subtitle={standard?.standard_text || 'Uniform retail reference'}
-                className="h-40"
+                className="aspect-[4/3] w-full"
               />
               <p className="text-xs text-[#3d1a06]/80">
                 {standard?.standard_text || 'Uniform retail reference'}
@@ -1427,9 +1610,9 @@ function ReviewGuidePanel({
               </div>
 
               {currentGuide.draft_text && (
-                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/40 p-3 text-xs text-[#3d1a06]/90 space-y-1">
-                  <div className="font-semibold text-[#1e341d]">Draft text</div>
-                  <p className="leading-relaxed">{currentGuide.draft_text}</p>
+                <div className="rounded-xl bg-[#fcf6ec] border border-[#a89074]/40 p-4 text-sm text-[#3d1a06]/95 space-y-2">
+                  <div className="font-semibold text-[#1e341d]">Expectation Guide</div>
+                  <div className="leading-relaxed whitespace-pre-line">{currentGuide.draft_text}</div>
                 </div>
               )}
             </div>

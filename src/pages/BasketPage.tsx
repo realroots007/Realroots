@@ -5,7 +5,11 @@ import { useAuth } from '../context/AuthContext';
 import { useBasket } from '../context/BasketContext';
 import { formatINR, formatProduceUnit } from '../lib/formatters';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
+import {
+  fetchBatchesWithRelations,
+  isOrderableBatchStatus,
+  selectLatestPublishedGuide,
+} from '../lib/supabaseQueries';
 import { BatchWithDetails } from '../types/database';
 import {
   BatchPhotoView,
@@ -54,7 +58,7 @@ export function BasketPage() {
         BatchWithDetails & { guides?: BatchWithDetails['guides'] }
       >) {
         const approvedGuide = selectLatestPublishedGuide(raw.guides);
-        if (raw.status === 'active' && raw.stock_qty > 0 && approvedGuide) {
+        if (isOrderableBatchStatus(raw.status, raw.stock_qty, Boolean(approvedGuide))) {
           map[raw.id] = { ...raw, approved_guide: approvedGuide };
         }
       }

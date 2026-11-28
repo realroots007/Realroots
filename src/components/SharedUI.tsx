@@ -3,15 +3,19 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Database,
   Info,
+  Maximize2,
   Package,
   RefreshCw,
   ShieldCheck,
   Truck,
   UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -305,6 +309,213 @@ export function BatchPhotoView({
         onError={() => setFailed(true)}
       />
     </div>
+  );
+}
+
+export function BatchPhotoGallery({
+  photos,
+  produceName,
+  category,
+  illustrative = false,
+}: {
+  photos?: BatchPhoto[] | null;
+  produceName: string;
+  category?: ProduceCategory | string;
+  illustrative?: boolean;
+}) {
+  const sortedPhotos = [...(photos ?? [])].sort(
+    (a, b) => Number(b.is_primary) - Number(a.is_primary)
+  );
+  const [signedUrls, setSignedUrls] = useState<Record<string, string | null>>({});
+  const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const list = photos ?? [];
+    if (list.length === 0) {
+      setSignedUrls({});
+      return;
+    }
+
+    Promise.all(
+      list.map(async (p) => {
+        if (!p.storage_path) return [p.id, null] as const;
+        const signed = await getSignedStorageUrl('batch-photos', p.storage_path);
+        return [p.id, signed] as const;
+      })
+    ).then((entries) => {
+      if (!active) return;
+      const next: Record<string, string | null> = {};
+      for (const [id, url] of entries) {
+        next[id] = url;
+      }
+      setSignedUrls(next);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [photos]);
+
+  useEffect(() => {
+    if (previewIdx === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewIdx(null);
+      } else if (e.key === 'ArrowRight' && sortedPhotos.length > 1) {
+        setPreviewIdx((cur) => (cur === null ? null : (cur + 1) % sortedPhotos.length));
+      } else if (e.key === 'ArrowLeft' && sortedPhotos.length > 1) {
+        setPreviewIdx((cur) =>
+          cur === null ? null : (cur - 1 + sortedPhotos.length) % sortedPhotos.length
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewIdx, sortedPhotos.length]);
+
+  if (sortedPhotos.length === 0) {
+    return (
+      <div className="rounded-xl border border-[#a89074]/40 bg-[#fcf6ec] p-4 text-sm text-[#3d1a06]/80">
+        No batch photographs uploaded yet.
+      </div>
+    );
+  }
+
+  const activePhoto = previewIdx !== null ? sortedPhotos[previewIdx] ?? null : null;
+  const activeUrl =
+    activePhoto && !failedIds[activePhoto.id] ? signedUrls[activePhoto.id] ?? null : null;
+
+  return (
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {sortedPhotos.map((p, idx) => {
+          const url = !failedIds[p.id] ? signedUrls[p.id] ?? null : null;
+          const label = p.caption || `${produceName} photo ${idx + 1}`;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setPreviewIdx(idx)}
+              aria-label={`Open larger preview of ${label}`}
+              className="group relative aspect-[4/3] w-full rounded-xl border border-[#a89074]/40 overflow-hidden bg-[#f7e7d0] text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1e341d]"
+            >
+              {url ? (
+                <img
+                  src={url}
+                  alt={label}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                  onError={() => setFailedIds((prev) => ({ ...prev, [p.id]: true }))}
+                />
+              ) : (
+                <PlaceholderImage
+                  produceName={produceName}
+                  category={category}
+                  illustrative={illustrative}
+                  subtitle={label}
+                  className="w-full h-full rounded-none border-0"
+                />
+              )}
+
+              <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#1e341d]/80 text-[#fcf6ec] text-[11px] font-medium opacity-90 group-hover:opacity-100">
+                <Maximize2 className="w-3 h-3" />
+                <span>Preview</span>
+              </span>
+              {p.is_primary && (
+                <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[#fcf6ec]/90 border border-[#a89074]/40 text-[#1e341d] text-[11px] font-semibold">
+                  Primary
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {activePhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${produceName} photograph preview`}
+          onClick={() => setPreviewIdx(null)}
+          className="fixed inset-0 z-50 bg-[#1e341d]/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl w-full rounded-2xl bg-[#fcf6ec] border border-[#a89074] p-4 sm:p-5 space-y-3 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-sm font-semibold text-[#1e341d]">
+                {activePhoto.caption || `${produceName} photo ${(previewIdx ?? 0) + 1}`}{' '}
+                <span className="text-xs font-normal text-[#3d1a06]/75">
+                  ({(previewIdx ?? 0) + 1} of {sortedPhotos.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewIdx(null)}
+                aria-label="Close photograph preview"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-[#f7e7d0] border border-[#a89074]/60 text-[#1e341d] inline-flex items-center justify-center cursor-pointer hover:bg-[#e3ecd9]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative rounded-xl bg-[#f7e7d0] border border-[#a89074]/40 overflow-hidden flex items-center justify-center max-h-[75vh]">
+              {activeUrl ? (
+                <img
+                  src={activeUrl}
+                  alt={activePhoto.caption || `${produceName} batch photo`}
+                  referrerPolicy="no-referrer"
+                  className="max-h-[75vh] w-auto max-w-full object-contain"
+                />
+              ) : (
+                <PlaceholderImage
+                  produceName={produceName}
+                  category={category}
+                  illustrative={illustrative}
+                  subtitle={activePhoto.caption ?? `Organic ${produceName}`}
+                  className="w-full aspect-[4/3] max-h-[70vh] rounded-none border-0"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#3d1a06]/80">
+              <span className="font-mono break-all">{activePhoto.storage_path}</span>
+              {sortedPhotos.length > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewIdx((cur) =>
+                        cur === null ? 0 : (cur - 1 + sortedPhotos.length) % sortedPhotos.length
+                      )
+                    }
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f7e7d0] border border-[#a89074]/60 text-[#1e341d] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Previous</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewIdx((cur) =>
+                        cur === null ? 0 : (cur + 1) % sortedPhotos.length
+                      )
+                    }
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f7e7d0] border border-[#a89074]/60 text-[#1e341d] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -655,8 +866,10 @@ export function GuideCard({
         </span>
         <span className="font-medium text-[#1e341d] whitespace-nowrap">
           <span className="font-mono">{guide.id}</span> · Guide v{guide.version}
-          {farm?.name ? ` · Approved by ${farm.name}` : ''}
-          {guide.approved_at ? ` on ${formatDate(guide.approved_at)}` : ''}
+          {farm?.name ? ` · ${guide.status === 'published' ? 'Published' : 'Approved'} by ${farm.name}` : ''}
+          {(guide.published_at || guide.approved_at)
+            ? ` on ${formatDate(guide.published_at ?? guide.approved_at)}`
+            : ''}
         </span>
       </div>
     </section>

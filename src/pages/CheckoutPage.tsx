@@ -11,7 +11,11 @@ import {
 } from '../lib/formatters';
 import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
+import {
+  fetchBatchesWithRelations,
+  isOrderableBatchStatus,
+  selectLatestPublishedGuide,
+} from '../lib/supabaseQueries';
 import { BatchWithDetails, DeliverySlot } from '../types/database';
 import {
   ComparisonPanels,
@@ -91,7 +95,9 @@ function CheckoutFlow() {
           ...b,
           approved_guide: selectLatestPublishedGuide(b.guides),
         }))
-        .filter((b) => b.status === 'active' && b.stock_qty > 0 && Boolean(b.approved_guide));
+        .filter((b) =>
+          isOrderableBatchStatus(b.status, b.stock_qty, Boolean(b.approved_guide))
+        );
 
       const prodIds = Array.from(new Set(list.map((b) => b.product_id)));
       if (prodIds.length > 0) {

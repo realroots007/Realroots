@@ -44,10 +44,14 @@ export async function getSignedStorageUrl(
   storagePath: string | null | undefined
 ): Promise<string | null> {
   if (!storagePath) return null;
+  const trimmed = storagePath.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
   const sb = getSupabaseClient();
   if (!sb) return null;
 
-  const cacheKey = `${bucket}/${storagePath}`;
+  const cacheKey = `${bucket}/${trimmed}`;
   const cached = signedUrlCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + 60_000) {
     return cached.url;
