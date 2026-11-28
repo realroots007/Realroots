@@ -1,0 +1,8 @@
+{
+  "name": "Remix Real Roots",
+  "description": "Connecting local organic farms with consumers through direct commerce, AI-powered support and visual education.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

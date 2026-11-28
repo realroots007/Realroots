@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+:root {
+  --forest: #1e341d;
+  --cream: #f7e7d0;
+  --clay: #a89074;
+  --espresso: #3d1a06;
+  --paper: #fcf6ec;
+  --rust: #a8431f;
+  --mint: #e3ecd9;
+  --peach: #f6dcc8;
+  --sky: #dbe9ee;
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--paper);
+    color: var(--espresso);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  *:focus-visible {
+    outline: 3px solid var(--forest);
+    outline-offset: 2px;
+  }
+}
+
+.font-serif-brand {
+  font-family: 'Century751 BT', 'Century Schoolbook', Georgia, serif;
+}
+
+.font-script {
+  font-family: 'Caveat', Georgia, cursive;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
