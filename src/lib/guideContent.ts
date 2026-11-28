@@ -15,6 +15,7 @@ export interface ResolvedGuideContent {
 type SectionKey =
   | 'whatToExpect'
   | 'shelfLife'
+  | 'freshnessSummary'
   | 'storage'
   | 'comparisonSummary'
   | 'looksLike'
@@ -171,7 +172,11 @@ const HEADING_PATTERNS: Array<{ key: SectionKey; pattern: RegExp }> = [
   {
     key: 'shelfLife',
     pattern:
-      /^(?:shelf[\s-]?life(?:\s*\(?(?:in\s+)?days\)?)?|estimated shelf[\s-]?life|freshness(?:\s*&\s*shelf[\s-]?life)?)$/i,
+      /^(?:shelf[\s-]?life(?:\s*\(?(?:in\s+)?days\)?)?|estimated shelf[\s-]?life)$/i,
+  },
+  {
+    key: 'freshnessSummary',
+    pattern: /^(?:freshness(?:\s*&\s*storage)?|freshness summary)$/i,
   },
   {
     key: 'storage',
@@ -184,7 +189,7 @@ const HEADING_PATTERNS: Array<{ key: SectionKey; pattern: RegExp }> = [
   },
   {
     key: 'looksLike',
-    pattern: /^(?:what (?:this batch|it) looks like|looks like|batch appearance|appearance)$/i,
+    pattern: /^(?:this batch|what (?:this batch|it) looks like|looks like|batch appearance|appearance)$/i,
   },
   {
     key: 'whatToKnow',
@@ -239,6 +244,7 @@ function parseDraftTextSections(draftText: string): {
   matchedAnyHeading: boolean;
   whatToExpect: string[];
   shelfLifeDays: number | null;
+  freshnessSummary: string | null;
   storageInstructions: string | null;
   comparisonSummary: string | null;
   looksLike: string | null;
@@ -249,6 +255,7 @@ function parseDraftTextSections(draftText: string): {
   const buckets: Record<SectionKey, string[]> = {
     whatToExpect: [],
     shelfLife: [],
+    freshnessSummary: [],
     storage: [],
     comparisonSummary: [],
     looksLike: [],
@@ -290,11 +297,31 @@ function parseDraftTextSections(draftText: string): {
     return joined.length > 0 ? joined : null;
   };
 
+  // AI guide drafts commonly put both observations under "Freshness & Storage".
+  // Split explicit storage guidance from freshness observations so both render
+  // in their own fields on the farmer, shop and product pages.
+  const freshnessLines: string[] = [];
+  const combinedStorageLines: string[] = [];
+  for (const rawLine of buckets.freshnessSummary) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (
+      /^(?:specific\s+)?storage instructions?\b/i.test(line) ||
+      /^(?:storage|how to store)\s*:/i.test(line) ||
+      /^(?:store|keep|refrigerate|freeze|avoid storing)\b/i.test(line)
+    ) {
+      combinedStorageLines.push(line.replace(/^(?:storage|how to store)\s*:\s*/i, ''));
+    } else {
+      freshnessLines.push(line);
+    }
+  }
+
   return {
     matchedAnyHeading,
     whatToExpect,
     shelfLifeDays,
-    storageInstructions: joinSection(buckets.storage),
+    freshnessSummary: joinSection(freshnessLines),
+    storageInstructions: joinSection([...buckets.storage, ...combinedStorageLines]),
     comparisonSummary: joinSection(buckets.comparisonSummary),
     looksLike: joinSection(buckets.looksLike),
     whatToKnow: joinSection(buckets.whatToKnow),
@@ -367,6 +394,7 @@ export function resolveGuideContent(
   const freshnessSummary =
     pickFirstString(contentObj, ['freshness', 'freshness_summary', 'freshnessSummary']) ??
     pickFirstString(draftJsonObj, ['freshness', 'freshness_summary', 'freshnessSummary']) ??
+    draftSections?.freshnessSummary ??
     '';
 
   const storageInstructions =
