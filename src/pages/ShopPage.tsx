@@ -690,6 +690,39 @@ export function ShopPage() {
                             </p>
                           )}
 
+                          {resolvedGuide && (
+                            <details className="rounded-xl border border-[#a89074]/35 bg-[#fcf6ec]/80 px-3 py-2 text-xs text-[#3d1a06]">
+                              <summary className="cursor-pointer font-semibold text-[#1e341d]">
+                                View full expectation details
+                              </summary>
+                              <div className="mt-2 space-y-2 leading-relaxed">
+                                {resolvedGuide.comparisonSummary && (
+                                  <p><strong>Compared with store look:</strong> {resolvedGuide.comparisonSummary}</p>
+                                )}
+                                {resolvedGuide.whatToExpect.length > 0 && (
+                                  <div>
+                                    <strong>Natural variation:</strong>
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                      {resolvedGuide.whatToExpect.map((item, index) => <li key={index}>{item}</li>)}
+                                    </ul>
+                                  </div>
+                                )}
+                                {resolvedGuide.freshnessSummary && (
+                                  <p><strong>Freshness:</strong> {resolvedGuide.freshnessSummary}</p>
+                                )}
+                                {resolvedGuide.shelfLifeDays && (
+                                  <p><strong>Estimated shelf life:</strong> About {resolvedGuide.shelfLifeDays} days under the stated storage conditions.</p>
+                                )}
+                                {resolvedGuide.storageInstructions && (
+                                  <p><strong>Storage:</strong> {resolvedGuide.storageInstructions}</p>
+                                )}
+                                {resolvedGuide.whatToKnow && (
+                                  <p><strong>What to know:</strong> {resolvedGuide.whatToKnow}</p>
+                                )}
+                              </div>
+                            </details>
+                          )}
+
                           <div className="flex items-baseline justify-between gap-2 pt-0.5 border-t border-[#a89074]/30">
                             <span className="text-lg font-bold text-[#1e341d] tabular-nums">
                               {formatProduceUnit(batch.price, unit)}

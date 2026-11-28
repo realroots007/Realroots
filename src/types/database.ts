@@ -89,6 +89,7 @@ export interface BatchPhoto {
 export interface GuideContentJson {
   what_to_expect?: string[];
   looks_like?: string;
+  freshness?: string;
   storage?: string;
   shelf_life_days?: number;
   what_to_know?: string;

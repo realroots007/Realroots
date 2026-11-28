@@ -3,6 +3,7 @@ import type { ExpectationGuide, GuideContentJson } from '../types/database';
 export interface ResolvedGuideContent {
   whatToExpect: string[];
   shelfLifeDays: number | null;
+  freshnessSummary: string;
   storageInstructions: string;
   comparisonSummary: string;
   looksLike: string;
@@ -316,6 +317,7 @@ export function resolveGuideContent(
     return {
       whatToExpect: [],
       shelfLifeDays: null,
+      freshnessSummary: '',
       storageInstructions: '',
       comparisonSummary: '',
       looksLike: '',
@@ -361,6 +363,11 @@ export function resolveGuideContent(
     pickFirstDays(draftJsonObj, ['shelf_life_days', 'shelfLifeDays', 'shelf_life', 'shelfLife']) ??
     draftSections?.shelfLifeDays ??
     null;
+
+  const freshnessSummary =
+    pickFirstString(contentObj, ['freshness', 'freshness_summary', 'freshnessSummary']) ??
+    pickFirstString(draftJsonObj, ['freshness', 'freshness_summary', 'freshnessSummary']) ??
+    '';
 
   const storageInstructions =
     nonEmptyString(guide.storage_instructions) ??
@@ -424,6 +431,7 @@ export function resolveGuideContent(
   return {
     whatToExpect: resolvedWhatToExpect,
     shelfLifeDays,
+    freshnessSummary,
     storageInstructions,
     comparisonSummary,
     looksLike,

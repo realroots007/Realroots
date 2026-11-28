@@ -1009,6 +1009,7 @@ export function GuideCard({
   const bullets = resolved.whatToExpect.length > 0 ? resolved.whatToExpect : null;
   const looksLike = resolved.looksLike || 'Not listed';
   const shelfLife = resolved.shelfLifeDays;
+  const freshnessSummary = resolved.freshnessSummary;
   const storage = resolved.storageInstructions || 'Not listed';
   const whatToKnow = resolved.whatToKnow || 'Not listed';
 
@@ -1063,9 +1064,10 @@ export function GuideCard({
             4. Freshness
           </dt>
           <dd>
-            {shelfLife
+            {freshnessSummary || (shelfLife
               ? `Keeps about ${shelfLife} days under the storage below. This is typical and depends on storage.`
-              : 'Not listed'}
+              : 'Not listed')}
+            {freshnessSummary && shelfLife ? ` Estimated shelf life: about ${shelfLife} days under the stated storage.` : ''}
           </dd>
         </div>
 
