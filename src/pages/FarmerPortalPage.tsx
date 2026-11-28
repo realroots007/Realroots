@@ -25,10 +25,12 @@ import {
   ORDER_STATUS_MEANING,
 } from '../lib/formatters';
 import { runDraftGuideWithFallback, runFarmerDecision } from '../lib/aiFallback';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
 import {
   fetchBatchesWithRelations,
   fetchFarmerOrderItemsWithRelations,
+  selectLatestPublishedGuide,
 } from '../lib/supabaseQueries';
 import {
   BatchWithDetails,
@@ -180,9 +182,7 @@ function FarmerPortalInner() {
 
       const formattedBatches = ((batchRes.data ?? []) as BatchWithDetails[]).map((b) => ({
         ...b,
-        approved_guide: b.guides?.find(
-          (g) => g.status === 'approved' || g.status === 'published'
-        ),
+        approved_guide: selectLatestPublishedGuide(b.guides),
       }));
       setBatches(formattedBatches);
 
@@ -403,10 +403,9 @@ function FarmerPortalInner() {
                     b.status === 'draft' ||
                     latestGuide?.status === 'draft' ||
                     latestGuide?.status === 'pending_review';
-                  const shelfLife =
-                    latestGuide?.shelf_life_days ?? latestGuide?.content_json?.shelf_life_days;
-                  const storageText =
-                    latestGuide?.storage_instructions ?? latestGuide?.content_json?.storage;
+                  const resolvedLatest = latestGuide ? resolveGuideContent(latestGuide) : null;
+                  const shelfLife = resolvedLatest?.shelfLifeDays ?? null;
+                  const storageText = resolvedLatest?.storageInstructions || null;
 
                   return (
                     <div
@@ -984,13 +983,13 @@ function ReviewGuidePanel({
 
   useEffect(() => {
     if (!currentGuide) return;
-    const c = currentGuide.content_json ?? {};
-    setWhatToExpectText((c.what_to_expect ?? []).join('\n'));
-    setShelfLife(String(currentGuide.shelf_life_days ?? c.shelf_life_days ?? ''));
-    setStorage(currentGuide.storage_instructions ?? c.storage ?? '');
-    setComparisonSummary(currentGuide.comparison_summary ?? '');
-    setLooksLike(c.looks_like ?? currentGuide.draft_text ?? '');
-    setWhatToKnow(c.what_to_know ?? '');
+    const resolved = resolveGuideContent(currentGuide);
+    setWhatToExpectText(resolved.whatToExpect.join('\n'));
+    setShelfLife(resolved.shelfLifeDays != null ? String(resolved.shelfLifeDays) : '');
+    setStorage(resolved.storageInstructions);
+    setComparisonSummary(resolved.comparisonSummary);
+    setLooksLike(resolved.looksLike);
+    setWhatToKnow(resolved.whatToKnow);
     setEditMode(false);
   }, [currentGuide]);
 
@@ -1555,7 +1554,11 @@ function ReviewGuidePanel({
                   )}
                 </div>
                 <span className="text-xs text-[#3d1a06]/75">
-                  {g.approved_at ? `Approved ${formatDate(g.approved_at)}` : `Created ${formatDate(g.created_at)}`}
+                  {g.published_at
+                    ? `Published ${formatDate(g.published_at)}`
+                    : g.approved_at
+                    ? `Approved ${formatDate(g.approved_at)}`
+                    : `Created ${formatDate(g.created_at)}`}
                 </span>
               </div>
             ))}

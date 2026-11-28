@@ -3,7 +3,7 @@ import { CheckCircle2, Search, XCircle } from 'lucide-react';
 import { PREVIEW_REFUND_RULES } from '../data/previewFixtures';
 import { formatDate, formatINR, formatSlotLabel, isMissingRelationOrFunctionError } from '../lib/formatters';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchOrdersWithRelations } from '../lib/supabaseQueries';
+import { fetchOrdersWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import {
   ExpectationGuide,
   OrderWithItems,
@@ -292,7 +292,7 @@ function SupportDeskInner() {
                         selected.order.items[0];
                       const guideShown: ExpectationGuide | null =
                         targetItem?.guide ??
-                        targetItem?.batch?.guides?.find((g) => g.status === 'approved') ??
+                        selectLatestPublishedGuide(targetItem?.batch?.guides) ??
                         null;
                       if (!guideShown) return null;
                       return (

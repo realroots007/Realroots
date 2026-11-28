@@ -11,8 +11,9 @@ import {
   isMissingRelationOrFunctionError,
 } from '../lib/formatters';
 import { runRecommendWithFallback } from '../lib/aiFallback';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations } from '../lib/supabaseQueries';
+import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import { BatchWithDetails, Farm, ProduceCategory, Product } from '../types/database';
 import {
   BatchPhotoView,
@@ -140,7 +141,7 @@ export function ShopPage() {
       // only active or sold_out batches with an approved guide are shown in Shop
       const approvedList: BatchWithDetails[] = raw
         .map((b) => {
-          const approvedGuide = (b.guides ?? []).find((g) => norm(g.status) === 'approved');
+          const approvedGuide = selectLatestPublishedGuide(b.guides);
           return { ...b, approved_guide: approvedGuide };
         })
         .filter(
@@ -543,10 +544,9 @@ export function ShopPage() {
                     batch.photos?.find((p) => p.is_primary) ?? batch.photos?.[0] ?? null;
                   const unit = batch.product?.unit ?? 'kg';
                   const guide = batch.approved_guide;
-                  const shelfLife =
-                    guide?.shelf_life_days ?? guide?.content_json?.shelf_life_days ?? null;
-                  const storageText =
-                    guide?.storage_instructions ?? guide?.content_json?.storage ?? null;
+                  const resolvedGuide = guide ? resolveGuideContent(guide) : null;
+                  const shelfLife = resolvedGuide?.shelfLifeDays ?? null;
+                  const storageText = resolvedGuide?.storageInstructions || null;
 
                   return (
                     <article

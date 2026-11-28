@@ -10,8 +10,9 @@ import {
   formatRelativeHarvest,
   producePluralTitle,
 } from '../lib/formatters';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations } from '../lib/supabaseQueries';
+import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import { BatchWithDetails, SupermarketStandard } from '../types/database';
 import {
   ComparisonPanels,
@@ -80,7 +81,7 @@ export function ProductPage() {
 
       const norm = (val: unknown) => String(val ?? '').trim().toLowerCase();
       const raw = data;
-      const approvedGuide = (raw.guides ?? []).find((g) => norm(g.status) === 'approved');
+      const approvedGuide = selectLatestPublishedGuide(raw.guides);
 
       // Rule 1: Only active or sold_out batches with an approved guide are viewable on the product page
       if (
@@ -262,7 +263,7 @@ export function ProductPage() {
             category={batch.product?.category}
             photos={batch.photos}
             standard={standard}
-            comparisonSummary={batch.approved_guide.comparison_summary}
+            comparisonSummary={resolveGuideContent(batch.approved_guide).comparisonSummary}
             illustrative={batch.illustrative_data}
           />
 

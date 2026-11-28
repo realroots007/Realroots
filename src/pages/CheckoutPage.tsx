@@ -9,8 +9,9 @@ import {
   formatSlotLabel,
   getTomorrowDateString,
 } from '../lib/formatters';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations } from '../lib/supabaseQueries';
+import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import { BatchWithDetails, DeliverySlot } from '../types/database';
 import {
   ComparisonPanels,
@@ -88,7 +89,7 @@ function CheckoutFlow() {
       const list = ((data ?? []) as Array<BatchWithDetails & { guides?: BatchWithDetails['guides'] }>)
         .map((b) => ({
           ...b,
-          approved_guide: (b.guides ?? []).find((g) => g.status === 'approved'),
+          approved_guide: selectLatestPublishedGuide(b.guides),
         }))
         .filter((b) => b.status === 'active' && b.stock_qty > 0 && Boolean(b.approved_guide));
 
@@ -424,7 +425,7 @@ function CheckoutFlow() {
                 category={batch.product?.category}
                 photos={batch.photos}
                 standard={batch.standard}
-                comparisonSummary={batch.approved_guide?.comparison_summary}
+                comparisonSummary={resolveGuideContent(batch.approved_guide).comparisonSummary}
                 illustrative={batch.illustrative_data}
               />
 

@@ -12,6 +12,26 @@ import type {
 
 export type BatchInclude = 'product' | 'farm' | 'photos' | 'guides';
 
+export function isEligiblePublishedGuideStatus(status: unknown): boolean {
+  const norm = String(status ?? '').trim().toLowerCase();
+  return norm === 'approved' || norm === 'published';
+}
+
+export function selectLatestPublishedGuide(
+  guides: ExpectationGuide[] | null | undefined
+): ExpectationGuide | undefined {
+  if (!Array.isArray(guides) || guides.length === 0) return undefined;
+  return [...guides]
+    .filter((g) => isEligiblePublishedGuideStatus(g.status))
+    .sort((a, b) => {
+      const verDiff = Number(b.version ?? 0) - Number(a.version ?? 0);
+      if (verDiff !== 0) return verDiff;
+      return String(b.published_at ?? b.approved_at ?? b.created_at ?? '').localeCompare(
+        String(a.published_at ?? a.approved_at ?? a.created_at ?? '')
+      );
+    })[0];
+}
+
 export function isSchemaRelationshipError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; message?: unknown; details?: unknown };

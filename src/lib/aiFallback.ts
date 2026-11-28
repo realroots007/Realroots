@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { callEdgeFunction } from './supabase';
-import { fetchBatchesWithRelations } from './supabaseQueries';
+import { fetchBatchesWithRelations, isEligiblePublishedGuideStatus } from './supabaseQueries';
 import type { BatchWithDetails, ExpectationGuide, SupportMessage } from '../types/database';
 
 export interface ChatEdgeResponse {
@@ -501,7 +501,7 @@ export async function runRecommendWithFallback(
 
   const eligible = ((batchRows ?? []) as Array<
     BatchWithDetails & { guides?: Array<{ status: string }> }
-  >).filter((b) => (b.guides ?? []).some((g) => g.status === 'approved'));
+  >).filter((b) => (b.guides ?? []).some((g) => isEligiblePublishedGuideStatus(g.status)));
 
   const scored = eligible.map((b) => {
     const pname = (b.product?.name ?? '').toLowerCase();

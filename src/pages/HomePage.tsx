@@ -5,8 +5,9 @@ import { SOURCE_LINKS, getFarmOwnerInfo } from '../config';
 import { useAuth } from '../context/AuthContext';
 import { PREVIEW_BATCHES, PREVIEW_FARMS, PREVIEW_PRODUCTS } from '../data/previewFixtures';
 import { formatProduceUnit, formatRelativeHarvest } from '../lib/formatters';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations } from '../lib/supabaseQueries';
+import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import { BatchWithDetails, Farm, Product } from '../types/database';
 import { Logo } from '../components/Logo';
 import { PlaceholderImage, StatusChip } from '../components/SharedUI';
@@ -61,7 +62,7 @@ export function HomePage() {
           const approved = (bRes.data as BatchWithDetails[])
             .map((b) => ({
               ...b,
-              approved_guide: (b.guides ?? []).find((g) => g.status === 'approved'),
+              approved_guide: selectLatestPublishedGuide(b.guides),
             }))
             .filter((b) => Boolean(b.approved_guide))
             .sort((a, b) => (a.id ?? '').localeCompare(b.id ?? ''));
@@ -216,8 +217,9 @@ export function HomePage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
               {sampleBatches.slice(0, 5).map((b) => {
                 const guide = b.approved_guide;
-                const shelf = guide?.shelf_life_days ?? guide?.content_json?.shelf_life_days;
-                const storage = guide?.storage_instructions ?? guide?.content_json?.storage;
+                const resolvedGuide = guide ? resolveGuideContent(guide) : null;
+                const shelf = resolvedGuide?.shelfLifeDays ?? null;
+                const storage = resolvedGuide?.storageInstructions || null;
                 const unit = b.product?.unit ?? 'kg';
                 return (
                   <Link

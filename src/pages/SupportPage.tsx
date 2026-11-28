@@ -20,7 +20,7 @@ import {
 } from '../lib/aiFallback';
 import { isMissingRelationOrFunctionError } from '../lib/formatters';
 import { getSupabaseClient } from '../lib/supabase';
-import { fetchBatchesWithRelations } from '../lib/supabaseQueries';
+import { fetchBatchesWithRelations, selectLatestPublishedGuide } from '../lib/supabaseQueries';
 import {
   BatchWithDetails,
   Order,
@@ -169,10 +169,7 @@ function SupportAssistantView() {
 
       const activeBatches = ((batchesRes.data ?? []) as BatchWithDetails[])
         .map((b) => {
-          const approvedGuide =
-            [...(b.guides ?? [])]
-              .filter((g) => String(g.status ?? '').trim().toLowerCase() === 'approved')
-              .sort((a, z) => (z.version ?? 0) - (a.version ?? 0))[0] ?? null;
+          const approvedGuide = selectLatestPublishedGuide(b.guides);
           return { ...b, approved_guide: approvedGuide ?? undefined };
         })
         .filter((b) => Boolean(b.approved_guide));
@@ -506,9 +503,7 @@ function SupportAssistantView() {
   );
   const selectedBatchGuide =
     selectedBatch?.approved_guide ??
-    [...(selectedBatch?.guides ?? [])]
-      .filter((g) => String(g.status ?? '').trim().toLowerCase() === 'approved')
-      .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0] ??
+    selectLatestPublishedGuide(selectedBatch?.guides) ??
     null;
 
   const productOptions = Array.from(

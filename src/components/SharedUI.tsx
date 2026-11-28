@@ -31,6 +31,7 @@ import {
   ORDER_STATUS_MEANING,
 } from '../lib/formatters';
 import { getSignedStorageUrl } from '../lib/supabase';
+import { resolveGuideContent } from '../lib/guideContent';
 import { getOrganicProduceImage, getStoreLookProduceImage } from '../lib/produceImages';
 import {
   BatchPhoto,
@@ -568,12 +569,12 @@ export function GuideCard({
   farm?: Farm | null;
   compact?: boolean;
 }) {
-  const c = guide.content_json ?? {};
-  const bullets = Array.isArray(c.what_to_expect) && c.what_to_expect.length > 0 ? c.what_to_expect : null;
-  const looksLike = c.looks_like || guide.draft_text || 'Not listed';
-  const shelfLife = guide.shelf_life_days ?? c.shelf_life_days;
-  const storage = guide.storage_instructions || c.storage || 'Not listed';
-  const whatToKnow = c.what_to_know || 'Not listed';
+  const resolved = resolveGuideContent(guide);
+  const bullets = resolved.whatToExpect.length > 0 ? resolved.whatToExpect : null;
+  const looksLike = resolved.looksLike || 'Not listed';
+  const shelfLife = resolved.shelfLifeDays;
+  const storage = resolved.storageInstructions || 'Not listed';
+  const whatToKnow = resolved.whatToKnow || 'Not listed';
 
   return (
     <section
@@ -649,7 +650,7 @@ export function GuideCard({
 
       <div className="pt-2 border-t border-[#a89074]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#3d1a06]/85">
         <span>
-          {c.important_note ||
+          {resolved.importantNote ||
             'Appearance and freshness guidance only. This is not an organic certification or a health claim.'}
         </span>
         <span className="font-medium text-[#1e341d] whitespace-nowrap">
