@@ -22,6 +22,7 @@ import {
   formatINR,
   formatProduceUnit,
   formatSlotLabel,
+  getTodayDateString,
   getTomorrowDateString,
   isMissingRelationOrFunctionError,
   ORDER_STATUS_MEANING,
@@ -508,7 +509,7 @@ function NewBatchWizard({
 }) {
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
   const [productId, setProductId] = useState(products[0]?.id ?? 'prod_001');
-  const todayDefault = '2026-10-22';
+  const todayDefault = getTodayDateString();
   const [harvestDate, setHarvestDate] = useState(todayDefault);
   const [availableFrom, setAvailableFrom] = useState(getTomorrowDateString());
   const [stockQty, setStockQty] = useState('25');
@@ -544,6 +545,27 @@ function NewBatchWizard({
     setError(null);
     setSubmitting(true);
     setStatusText(createdBatchId ? 'Retrying Expectation Guide workflow...' : 'Saving batch details...');
+
+    // Re-check against the real local date at submit time, not a frozen demo date.
+    const today = getTodayDateString();
+    if (!harvestDate || harvestDate < today) {
+      setError(new Error('Harvest date cannot be in the past. Please choose today or a future date.'));
+      setSubmitting(false);
+      setStatusText(null);
+      return;
+    }
+    if (!availableFrom || availableFrom < today) {
+      setError(new Error('Available-from date cannot be in the past. Please choose today or a future date.'));
+      setSubmitting(false);
+      setStatusText(null);
+      return;
+    }
+    if (availableFrom < harvestDate) {
+      setError(new Error('Available-from date cannot be earlier than the harvest date.'));
+      setSubmitting(false);
+      setStatusText(null);
+      return;
+    }
 
     try {
       let batchId = createdBatchId;
@@ -708,6 +730,7 @@ function NewBatchWizard({
             <input
               id="nb-hdate"
               type="date"
+              min={getTodayDateString()}
               value={harvestDate}
               onChange={(e) => setHarvestDate(e.target.value)}
               className="w-full min-h-[48px] px-4 rounded-xl bg-[#fcf6ec] border border-[#a89074]"
@@ -720,6 +743,7 @@ function NewBatchWizard({
             <input
               id="nb-adate"
               type="date"
+              min={harvestDate || getTodayDateString()}
               value={availableFrom}
               onChange={(e) => setAvailableFrom(e.target.value)}
               className="w-full min-h-[48px] px-4 rounded-xl bg-[#fcf6ec] border border-[#a89074]"
