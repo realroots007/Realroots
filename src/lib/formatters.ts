@@ -43,6 +43,15 @@ export function formatSlotLabel(slot: DeliverySlot | string | null | undefined):
   return slot;
 }
 
+export function getTodayDateString(): string {
+  // Use the user's local calendar date; avoid UTC date shifts from toISOString().
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function getTomorrowDateString(): string {
   // Delivery scheduling must use the real current date, not the frozen demo clock.
   // Otherwise the checkout calendar eventually offers dates that are already in the past.
